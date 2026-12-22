@@ -1,0 +1,177 @@
+# 開發環境與流程（Windows）
+
+以下路徑都以 `C:\esp` 為準。換位置的話，指令裡的路徑和 `gen_hud.py` 裡的字型路徑要一起改。
+
+## 1. 硬體
+
+- Waveshare ESP32-S3-Touch-AMOLED-2.16
+- 可以傳資料的 USB 線（只能充電的線不行）
+- 選配：FAT 格式的 microSD，放音樂、圖片、影片
+
+## 2. 要下載的東西
+
+磁碟至少留 15 GB。
+
+| 東西 | 版本 | 用途 | 哪裡下載 |
+| --- | --- | --- | --- |
+| Git | 新版即可 | 下載程式 | <https://git-scm.com/download/win> |
+| Python | 3.12 | ESP-IDF 與字型產生器 | <https://www.python.org/downloads/> |
+| PowerShell | 7 | 跑本文件的指令 | <https://aka.ms/powershell> |
+| ESP-IDF | `release/v6.1`，commit `f055aa28` | 編譯與燒錄板子 | 第 3 節用 git 下載 |
+| w64devkit | 2.12.1（x64） | 模擬器的 C 編譯器 | <https://github.com/skeeto/w64devkit/releases/tag/v2.12.1> |
+| SDL2 | 2.32.10（mingw 開發包） | 模擬器的視窗 | <https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.zip> |
+
+下面這些由 `setup.ps1` 自動下載，不用自己抓：
+
+- 原廠韌體 `waveshareteam/ESP32-S3-Touch-AMOLED-2.16`，commit `dd4f388`
+- LVGL 模擬器 `lvgl/lv_port_pc_vscode`，commit `618e9c7`
+- 俐方體 11 號字型 `ACh-K/Cubic-11`
+
+只想改遊戲或錶面、不燒板子：仍要裝 ESP-IDF，因為模擬器借用它附的 cmake 和 ninja。自己另外裝這兩個也可以。
+
+## 3. 第一次安裝
+
+**ESP-IDF**
+
+```powershell
+git clone -b release/v6.1 --recursive https://github.com/espressif/esp-idf.git C:\esp\esp-idf
+git -C C:\esp\esp-idf checkout f055aa2808c74600d73215977dc53365f2b4010d
+git -C C:\esp\esp-idf submodule update --init --recursive
+$env:IDF_TOOLS_PATH = 'C:\esp\tools'
+C:\esp\esp-idf\install.ps1 esp32s3
+```
+
+**模擬器工具**：解壓後要長這樣。
+
+```text
+C:\esp\sim\w64devkit\bin\gcc.exe
+C:\esp\sim\sdl2\SDL2-2.32.10\x86_64-w64-mingw32\
+```
+
+**程式碼**：在這個 repo 的資料夾裡跑。
+
+```powershell
+.\setup.ps1
+```
+
+**字型產生器的套件**
+
+```powershell
+python -m pip install pillow
+```
+
+## 4. 模擬器：先在電腦上看效果
+
+```powershell
+$env:Path = "C:\esp\sim\w64devkit\bin;C:\esp\tools\tools\cmake\4.0.3\bin;C:\esp\tools\tools\ninja\1.12.1;$env:Path"
+Set-Location C:\esp\sim\lvgl-sim
+$sdl = 'C:/esp/sim/sdl2/SDL2-2.32.10/x86_64-w64-mingw32'
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSDL2_DIR=$sdl/lib/cmake/SDL2"
+cmake --build build -j 4
+Copy-Item "$sdl/bin/SDL2.dll" bin\
+Set-Location bin
+.\main.exe
+```
+
+- 第一次之後，只要跑 `cmake --build build -j 4`。編之前先關掉模擬器視窗。
+- 遊戲存檔是 `bin\save.dat`，刪掉就從頭開始。
+- 模擬器沒有原廠桌面。桌面滑動、Wi-Fi、聲音只能在板子上試。
+
+## 5. 編譯板子的韌體
+
+```powershell
+$env:IDF_TOOLS_PATH = 'C:\esp\tools'
+. C:\esp\esp-idf\export.ps1
+Set-Location C:\esp\waveshare-s3-amoled\examples\factory
+idf.py set-target esp32s3   # 只有第一次要跑
+idf.py build
+```
+
+第一次或改了共用設定時約 40 分鐘，之後只改幾個檔很快。
+
+## 6. 燒進板子
+
+> 燒完板子會重開，**進行中的探索和背包會不見**，先在遊戲裡撤離。
+
+先看板子在哪個連接埠（這裡是 `COM3`）：
+
+```powershell
+[System.IO.Ports.SerialPort]::GetPortNames()
+```
+
+**第一次，整套燒**。會重寫內建音樂等素材的分割區：
+
+```powershell
+idf.py -p COM3 flash
+```
+
+**之後只燒主程式**，約 30 秒，存檔和 Wi-Fi 設定不動：
+
+```powershell
+idf.py -p COM3 app-flash
+```
+
+看開機日誌（按 Ctrl+] 離開）。看到 `Brookesia firmware is ready` 就是開機成功：
+
+```powershell
+idf.py -p COM3 monitor
+```
+
+## 7. 要改哪個檔
+
+遊戲與錶面在 `C:\esp\sim\lvgl-sim\main\src`，板子直接編這一份，不用複製。
+
+| 想改什麼 | 檔案 |
+| --- | --- |
+| 遊戲規則、數值、畫面 | `game.c` |
+| 角色外觀 | `hero.c` |
+| 錶面 | `app_ui.c` |
+| 畫圖與文字底層、局部重畫 | `pix.c` |
+
+板子專用的在 `C:\esp\waveshare-s3-amoled\examples\factory`。
+
+| 想改什麼 | 檔案 |
+| --- | --- |
+| 滑動順序 | `components\PixelGame\WatchPage.cpp` |
+| 桌面排版 | `main\square_theme.hpp` |
+| 裝哪些 App | `main\main.cpp` |
+
+**改了中文字，要重產字型**，不然新的字畫不出來：
+
+```powershell
+# 遊戲文字（game.c、hero.c）
+python C:\esp\sim\lvgl-sim\main\src\gen_hud.py
+
+# 板子介面文字（設定、小智等），要先編譯過一次才有來源字型
+Set-Location C:\esp\waveshare-s3-amoled\examples\factory
+$env:PYTHONIOENCODING = 'utf-8'
+python -I components\app_fonts\gen_zh_ui.py
+```
+
+錶面用的是另一份手工字型 `zh_font.h`，加新字要自己補點陣。
+
+新增 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
+
+## 8. 踩過的坑
+
+- **一次重畫整頁，滑動會失靈**：畫面更新和觸控讀取在同一條執行緒。新畫面要走 `pix_begin`／`pix_present`，只重畫有變的地方。
+- **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
+- **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
+- **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。
+
+## 9. 把改動存回這個 repo
+
+在這個 repo 的資料夾裡跑：
+
+```powershell
+$repo = (Get-Location).Path
+$src = 'C:\esp\sim\lvgl-sim\main\src'
+Get-ChildItem sim\src | ForEach-Object { Copy-Item "$src\$($_.Name)" sim\src\ }
+
+# 新檔案要先 git add -N，才會進 patch；--output 避免 PowerShell 改掉編碼
+git -C C:\esp\waveshare-s3-amoled add -N examples
+git -C C:\esp\waveshare-s3-amoled diff --binary --output="$repo\patches\board.patch"
+git -C C:\esp\sim\lvgl-sim diff --binary --output="$repo\patches\sim.patch" -- CMakeLists.txt lv_conf.h main/src/main.c
+```
+
+在 `sim\src` 加了新檔案時，第一次要手動複製進來。

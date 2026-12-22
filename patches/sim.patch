@@ -1,0 +1,66 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4c113de..e8637ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -85,6 +85,10 @@ if(USE_FREERTOS)
+ else()
+     add_executable(main
+         ${PROJECT_SOURCE_DIR}/main/src/main.c
++        ${PROJECT_SOURCE_DIR}/main/src/app_ui.c
++        ${PROJECT_SOURCE_DIR}/main/src/pix.c
++        ${PROJECT_SOURCE_DIR}/main/src/game.c
++        ${PROJECT_SOURCE_DIR}/main/src/hero.c
+         ${PROJECT_SOURCE_DIR}/main/src/mouse_cursor_icon.c
+     )
+ endif()
+diff --git a/lv_conf.h b/lv_conf.h
+index 29ad1b7..24802d7 100644
+--- a/lv_conf.h
++++ b/lv_conf.h
+@@ -68,7 +68,7 @@
+ 
+ #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+     /** Size of memory available for `lv_malloc()` in bytes (>= 2kB) */
+-    #define LV_MEM_SIZE (1024 * 1024)
++    #define LV_MEM_SIZE (4 * 1024 * 1024)
+ 
+     /** Size of the memory expand for `lv_malloc()` in bytes */
+     #define LV_MEM_POOL_EXPAND_SIZE 0
+diff --git a/main/src/main.c b/main/src/main.c
+index 731efba..ae7949e 100644
+--- a/main/src/main.c
++++ b/main/src/main.c
+@@ -12,10 +12,10 @@
+ #include <stdio.h>
+ #include <unistd.h>
+ #include <pthread.h>
++#include <SDL2/SDL_main.h> /* Windows: main -> SDL_main */
+ #include "lvgl/lvgl.h"
+ #include "lvgl/examples/lv_examples.h"
+ #include "lvgl/demos/lv_demos.h"
+-#include "glob.h"
+ 
+ /*********************
+  *      DEFINES
+@@ -43,6 +43,7 @@ static lv_display_t * hal_init(int32_t w, int32_t h);
+  **********************/
+ 
+ extern void freertos_main(void);
++extern void app_ui_init(void);
+ 
+ /*********************
+  *      DEFINES
+@@ -73,11 +74,11 @@ int main(int argc, char **argv)
+   lv_init();
+ 
+   /*Initialize the HAL (display, input devices, tick) for LVGL*/
+-  hal_init(320, 480);
++  hal_init(480, 480);
+ 
+   #if LV_USE_OS == LV_OS_NONE
+  
+-  lv_demo_widgets();
++  app_ui_init();
+ 
+   while(1) {
+     /* Periodically call the lv_task handler.
