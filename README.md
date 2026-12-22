@@ -7,7 +7,8 @@ Waveshare **ESP32-S3-Touch-AMOLED-2.16**（480x480 觸控螢幕）的自製韌�
 - **循環滑動**：遊戲、錶面、桌面排成一圈，滑到底會繞回另一頭
 - **繁體中文介面**：設定、小智 AI、桌面名稱
 
-要下載什麼、怎麼編譯和燒錄，看 [docs/DEVELOP.md](docs/DEVELOP.md)。
+- 接著開發，先看 **[docs/PROGRESS.md](docs/PROGRESS.md)**：做到哪、板子上是哪一版、待辦、不能動的地方。
+- 要下載什麼、怎麼編譯和燒錄：[docs/DEVELOP.md](docs/DEVELOP.md)。
 
 ## 這個 repo 放了什麼
 

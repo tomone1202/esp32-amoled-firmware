@@ -1,7 +1,7 @@
 """遊戲文字的像素字型：掃 game.c / hero.c 字串用到的字，用俐方體 11 號（OFL 授權）點陣化成 13x13，產生 hud_font.h。
 
 改了遊戲文字就重跑：python gen_hud.py（需要 Pillow；缺字會列出來並失敗）
-字型：https://github.com/ACh-K/Cubic-11 ，放在 C:/esp/fonts/cubic11/
+字型：https://github.com/ACh-K/Cubic-11 ，放在 <根目錄>/fonts/cubic11/（根目錄預設 C:/esp，setup.ps1 會下載）
 """
 import pathlib
 import sys
@@ -9,7 +9,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = pathlib.Path(__file__).resolve().parent
-FONT = "C:/esp/fonts/cubic11/Cubic_11.ttf"
+FONT = str(HERE.parents[3] / "fonts/cubic11/Cubic_11.ttf")   # <根目錄>/sim/lvgl-sim/main/src 往上四層
 PX = 12     # 字型的原生大小，剛好貼齊像素格
 SIZE = 13   # 裁切框：含英文下伸部
 BASE = 9    # 基線在第幾列
