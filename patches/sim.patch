@@ -1,12 +1,13 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4c113de..e8637ce 100644
+index 4c113de..0a20cc3 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -85,6 +85,10 @@ if(USE_FREERTOS)
+@@ -85,6 +85,11 @@ if(USE_FREERTOS)
  else()
      add_executable(main
          ${PROJECT_SOURCE_DIR}/main/src/main.c
 +        ${PROJECT_SOURCE_DIR}/main/src/app_ui.c
++        ${PROJECT_SOURCE_DIR}/main/src/watch_styles.c
 +        ${PROJECT_SOURCE_DIR}/main/src/pix.c
 +        ${PROJECT_SOURCE_DIR}/main/src/game.c
 +        ${PROJECT_SOURCE_DIR}/main/src/hero.c

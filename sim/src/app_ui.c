@@ -2,6 +2,7 @@
  * 480x480 像素風錶面 v3（模擬器預覽）
  *   對戰畫面風格：上方野生怪獸＋日期與電量條，下方自己的怪獸＋時間與經驗條，底部對話框。
  *   整張畫在 120x120 的邏輯畫布上，放大 4 倍顯示，像素才會方正。
+ *   上下滑：換樣式（其他款在 watch_styles.c），畫面跟著手指走。
  *   點畫面：對話框換下一句；「攻擊」那句會讓上方怪獸閃爍。
  *   v8：UI 改版（天空漸層、資訊面板、分段狀態條）；超夢官方繪圖、夢幻（使用者指定圖）。
  *   第 1 頁：App 桌面替身，用來預覽「右滑出錶面」的手感。
@@ -10,7 +11,12 @@
 #include "game.h"
 #include "pix.h"
 #include "watch_face.h"
+#include "watch_styles.h"
 #include <time.h>
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#include "nvs.h"
+#endif
 #include "lvgl/lvgl.h"
 
 #define LW 120
@@ -27,9 +33,10 @@
 #define C_GRASS   0x78C860
 #define C_GRASS_L 0xA8E088
 
-static pix_view_t g_view;
-
-static lv_obj_t * g_canvas;
+static pix_view_t g_views[2];        /* 目前這款，和滑動時的隔壁那款 */
+static pix_view_t * g_view = &g_views[0];   /* 正在畫的那張 */
+static lv_obj_t * g_canvas[2];
+static int g_cur, g_style;
 static bool g_face_active = true;
 static int g_battery = 72;   /* 模擬器假電量；板子由 watch_face_set_battery 給 */
 static int g_tick;
@@ -40,7 +47,7 @@ static int g_flash;
 static inline void px(int x, int y, uint32_t rgb)
 {
     if(x < 0 || y < 0 || x >= LW || y >= LH) return;
-    uint16_t * row = (uint16_t *)(g_view.small.data + (uint32_t)y * g_view.small.header.stride);
+    uint16_t * row = (uint16_t *)(g_view->small.data + (uint32_t)y * g_view->small.header.stride);
     row[x] = lv_color_to_u16(lv_color_hex(rgb));
 }
 
@@ -343,9 +350,8 @@ static const msg_t MSGS[] = {
 #define MSG_COUNT (int)(sizeof(MSGS) / sizeof(MSGS[0]))
 
 /* ---------- 一整格畫面 ---------- */
-static void draw_frame(void)
+static void draw_battle(void)
 {
-    pix_begin(&g_view); /* 中文改用 pix 的 pix_textz，字型只留 pix.c 那一份 */
     time_t now = time(NULL);
     struct tm * t = localtime(&now);
     static const char * const WD[] = { "週日", "週一", "週二", "週三", "週四", "週五", "週六" };
@@ -410,14 +416,171 @@ static void draw_frame(void)
     pix_textz(15, 105, m->l2, C_INK);
     sprite(100, 100, DROP, 5);
     sprite(108, 100, STAR, 5);
+}
 
-    pix_present(g_canvas, &g_view);
+/* ---------- 記住選的樣式（模擬器不存） ---------- */
+#ifdef ESP_PLATFORM
+static int style_load(void)
+{
+    nvs_handle_t h;
+    uint8_t style = 0;
+    if(nvs_open("watchface", NVS_READONLY, &h) == ESP_OK) {
+        if(nvs_get_u8(h, "style", &style) != ESP_OK) style = 0;
+        nvs_close(h);
+    }
+    return style < WATCH_STYLE_COUNT ? style : 0;
+}
+
+static void style_save(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("watchface", NVS_READWRITE, &h);
+    if(err == ESP_OK) {
+        err = nvs_set_u8(h, "style", (uint8_t)g_style);
+        if(err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if(err != ESP_OK) ESP_LOGW("watch", "save style failed: %s", esp_err_to_name(err));
+}
+#else
+static int style_load(void) { return 0; }
+static void style_save(void) { }
+#endif
+
+static void draw_slot(int slot, int style)
+{
+    g_view = &g_views[slot];
+    pix_begin(g_view);
+    if(style == 0) {
+        draw_battle();
+    }
+    else {
+        const time_t now = time(NULL);
+        const struct tm * t = localtime(&now);
+        if(t) watch_style_draw(style, t, g_battery, g_tick);
+    }
+    pix_present(g_canvas[slot], g_view);
+}
+
+static void draw_frame(void) { draw_slot(g_cur, g_style); }
+
+/* ---------- 上下滑換樣式：兩張畫布，畫面跟著手指走，放開後滑到定位 ---------- */
+#define DRAG_START 12       /* 移動超過這個距離才算滑動，不然是點擊 */
+#define DRAG_COMMIT 90      /* 拖超過這個距離就換 */
+#define FLICK_MIN 24        /* 快速輕甩：在 FLICK_MS 內放開，拖這麼短也算 */
+#define FLICK_MS 300
+#define SLIDE_MS 260
+
+static int g_offset;        /* 目前這張的 y 位移 */
+static int g_target;        /* 放開後要滑到哪 */
+static int g_side;          /* 隔壁那張：1＝下一款（從下面進來）、-1＝上一款、0＝還沒準備 */
+static bool g_dragging, g_drag_blocked, g_ignore_click;
+static lv_point_t g_press;
+static uint32_t g_press_tick;
+static int g_slide_frames;  /* 量順不順用：一次滑動動了幾格 */
+
+static int wrap_style(int style) { return (style + WATCH_STYLE_COUNT) % WATCH_STYLE_COUNT; }
+
+static void set_offset(int offset)
+{
+    const int side = offset < 0 ? 1 : offset > 0 ? -1 : g_side;
+    if(side != g_side) {
+        g_side = side;
+        draw_slot(!g_cur, wrap_style(g_style + side));
+        lv_obj_remove_flag(g_canvas[!g_cur], LV_OBJ_FLAG_HIDDEN);
+    }
+    g_offset = offset;
+    lv_obj_set_y(g_canvas[g_cur], offset);
+    if(g_side) lv_obj_set_y(g_canvas[!g_cur], offset + g_side * LH * PX);
+}
+
+/* 收尾：滑到底就把隔壁那張變成目前這張 */
+static void slide_finish(void)
+{
+    const bool changed = g_side && LV_ABS(g_offset) >= LH * PX;
+    if(changed) {
+        g_cur = !g_cur;
+        g_style = wrap_style(g_style + g_side);
+    }
+    g_offset = g_side = 0;
+    g_dragging = false;
+    lv_obj_set_y(g_canvas[g_cur], 0);
+    lv_obj_add_flag(g_canvas[!g_cur], LV_OBJ_FLAG_HIDDEN);
+    if(changed) style_save();
+}
+
+static void slide_exec(void * var, int32_t value) { (void)var; g_slide_frames++; set_offset(value); }
+static void slide_done(lv_anim_t * a)
+{
+    (void)a;
+#ifdef ESP_PLATFORM
+    ESP_LOGI("watch", "slide: %d frames in %d ms", g_slide_frames, SLIDE_MS);
+#endif
+    slide_finish();
+}
+
+static void slide_to(int target)
+{
+    lv_anim_t a;
+    g_slide_frames = 0;
+    g_target = target;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &g_offset);
+    lv_anim_set_exec_cb(&a, slide_exec);
+    lv_anim_set_values(&a, g_offset, target);
+    lv_anim_set_duration(&a, SLIDE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, slide_done);
+    lv_anim_start(&a);
+}
+
+static void press_cb(lv_event_t * e)
+{
+    lv_indev_t * indev = lv_event_get_indev(e);
+    /* 上一次還在滑就直接到定位，連續滑才不會卡 */
+    if(lv_anim_delete(&g_offset, slide_exec)) {
+        g_offset = g_target;
+        slide_finish();
+    }
+    lv_indev_get_point(indev, &g_press);
+    g_press_tick = lv_tick_get();
+    g_ignore_click = false;
+    g_drag_blocked = false;
+}
+
+static void pressing_cb(lv_event_t * e)
+{
+    lv_point_t p;
+    lv_indev_get_point(lv_event_get_indev(e), &p);
+    const int dx = LV_ABS(p.x - g_press.x);
+    int dy = p.y - g_press.y;
+    if(g_drag_blocked) return;
+    if(!g_dragging) {
+        if(dx < DRAG_START && LV_ABS(dy) < DRAG_START) return;
+        if(dx >= LV_ABS(dy)) { g_drag_blocked = true; return; }   /* 左右滑交給換頁 */
+        g_dragging = g_ignore_click = true;
+        /* 扣掉判斷用的那一小段，慢慢拖才不會跳一下；快甩的位移要留著 */
+        const int skip = dy < 0 ? -DRAG_START : DRAG_START;
+        g_press.y += skip;
+        dy -= skip;
+    }
+    set_offset(LV_CLAMP(-LH * PX, dy, LH * PX));
+}
+
+static void release_cb(lv_event_t * e)
+{
+    if(!g_dragging) return;
+    (void)e;
+    g_dragging = false;
+    const bool flick = lv_tick_elaps(g_press_tick) < FLICK_MS && LV_ABS(g_offset) >= FLICK_MIN;
+    const bool commit = LV_ABS(g_offset) >= DRAG_COMMIT || flick;
+    slide_to(!commit ? 0 : g_offset < 0 ? -LH * PX : LH * PX);
 }
 
 static void tick_cb(lv_timer_t * tm)
 {
     (void)tm;
-    if(!g_face_active) return;
+    if(!g_face_active || g_side) return;   /* 滑動中不更新內容，全部時間留給移動 */
     g_tick++;
     if(g_flash > 0) g_flash--;
     draw_frame();
@@ -426,6 +589,7 @@ static void tick_cb(lv_timer_t * tm)
 static void tap_cb(lv_event_t * e)
 {
     (void)e;
+    if(g_ignore_click || g_style != 0) return;
     g_msg = (g_msg + 1) % MSG_COUNT;
     if(MSGS[g_msg].attack) g_flash = 6;
     draw_frame();
@@ -433,10 +597,17 @@ static void tap_cb(lv_event_t * e)
 
 void watch_face_create(lv_obj_t * parent)
 {
-    if(!pix_view_init(&g_view, false)) return;
+    if(!pix_view_init(&g_views[0], false) || !pix_view_init(&g_views[1], false)) return;
+    g_style = style_load();
     lv_obj_set_style_bg_color(parent, lv_color_hex(C_BG), 0);
     lv_obj_set_style_bg_opa(parent, LV_OPA_COVER, 0);
-    g_canvas = pix_canvas_create(parent, &g_view);
+    lv_obj_remove_flag(parent, LV_OBJ_FLAG_SCROLLABLE);
+    for(int i = 0; i < 2; i++) g_canvas[i] = pix_canvas_create(parent, &g_views[i]);
+    lv_obj_add_flag(g_canvas[1], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(parent, press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(parent, pressing_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(parent, release_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(parent, release_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_obj_add_event_cb(parent, tap_cb, LV_EVENT_CLICKED, NULL);
     lv_timer_create(tick_cb, 250, NULL);
     draw_frame();
@@ -445,7 +616,12 @@ void watch_face_create(lv_obj_t * parent)
 void watch_face_set_active(bool on)
 {
     g_face_active = on;
-    if(on && g_canvas) draw_frame();
+    if(!g_canvas[0]) return;
+    if(!on && (g_dragging || g_side)) {   /* 滑到一半被切走：直接收尾 */
+        lv_anim_delete(&g_offset, slide_exec);
+        slide_finish();
+    }
+    if(on) draw_frame();
 }
 
 void watch_face_set_battery(int pct) { g_battery = pct < 0 ? 0 : (pct > 100 ? 100 : pct); }

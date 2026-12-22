@@ -125,7 +125,8 @@ idf.py -p COM3 monitor
 | --- | --- |
 | 遊戲規則、數值、畫面 | `game.c` |
 | 角色外觀 | `hero.c` |
-| 錶面 | `app_ui.c` |
+| 錶面的對戰款、上下滑切換 | `app_ui.c` |
+| 錶面的簡約、霓虹、風景款 | `watch_styles.c` |
 | 畫圖與文字底層、局部重畫 | `pix.c` |
 
 板子專用的在 `C:\esp\waveshare-s3-amoled\examples\factory`。
@@ -135,6 +136,12 @@ idf.py -p COM3 monitor
 | 滑動順序 | `components\PixelGame\WatchPage.cpp` |
 | 桌面排版 | `main\square_theme.hpp` |
 | 裝哪些 App | `main\main.cpp` |
+| 自動轉向 | 判斷在 `main\screen_rotate.h`，轉圖在 `main\main.cpp` 的 `draw_oriented` |
+| 桌面的靜音圖示 | `components\Settings\SoundToggle.cpp` |
+| 天氣 | `components\Weather`：縣市與解析在 `weather_data.cpp`，抓資料在 `weather_service.cpp`，畫面在 `WeatherApp.cpp` |
+| IO18 實體鍵 | 判斷在 `main\home_key.h`，動作在 `main\main.cpp` 的 `poll_home_key` |
+| 換頁淡入淡出 | `components\PixelGame\PageFade.cpp` |
+| 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
 
 **改了中文字，要重產字型**，不然新的字畫不出來：
 
@@ -150,7 +157,9 @@ python -I components\app_fonts\gen_zh_ui.py
 
 錶面用的是另一份手工字型 `zh_font.h`，加新字要自己補點陣。
 
-新增 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
+新增遊戲或錶面的 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
+
+在板子的其他元件（例如 `components\Settings`）新增檔案後，要先跑一次 `idf.py reconfigure`，不然連結時會出現 `undefined reference`。
 
 ## 8. 踩過的坑
 
@@ -158,6 +167,8 @@ python -I components\app_fonts\gen_zh_ui.py
 - **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
 - **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。
+
+螢幕傳輸時脈試過從 40 MHz 改成 80 MHz：錶面滑動一樣是 260 ms 內 5 格，沒有變快，所以留在 40。瓶頸在畫圖，不在傳輸。
 
 ## 9. 把改動存回這個 repo
 
@@ -169,9 +180,10 @@ $src = 'C:\esp\sim\lvgl-sim\main\src'
 Get-ChildItem sim\src | ForEach-Object { Copy-Item "$src\$($_.Name)" sim\src\ }
 
 # 新檔案要先 git add -N，才會進 patch；--output 避免 PowerShell 改掉編碼
+# 要跟 HEAD 比：add -N 會把「刪除」放進暫存區，不加 HEAD 會漏掉刪掉的檔案
 git -C C:\esp\waveshare-s3-amoled add -N examples
-git -C C:\esp\waveshare-s3-amoled diff --binary --output="$repo\patches\board.patch"
-git -C C:\esp\sim\lvgl-sim diff --binary --output="$repo\patches\sim.patch" -- CMakeLists.txt lv_conf.h main/src/main.c
+git -C C:\esp\waveshare-s3-amoled diff HEAD --binary --output="$repo\patches\board.patch"
+git -C C:\esp\sim\lvgl-sim diff HEAD --binary --output="$repo\patches\sim.patch" -- CMakeLists.txt lv_conf.h main/src/main.c
 ```
 
 在 `sim\src` 加了新檔案時，第一次要手動複製進來。
