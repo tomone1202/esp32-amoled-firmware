@@ -363,6 +363,7 @@ static void draw_battle(void)
     fill(0, 46, LW, 14, 0xE2F2FC);
     fill(0, 60, LW, 20, 0xA9D68F);
     fill(0, 80, LW, 12, 0x9CCB7E);
+    fill(0, 92, LW, LH - 92, 0x000000);   /* 對話框外圍也要塗，不然會留著上一款的殘影 */
 
     int bob = (g_tick / 2) % 2;
 
@@ -479,17 +480,31 @@ static lv_point_t g_press;
 static uint32_t g_press_tick;
 static int g_slide_frames;  /* 量順不順用：一次滑動動了幾格 */
 
+static uint32_t g_slide_tick;
+static watch_direct_draw_t g_direct;
+
+void watch_face_set_direct_draw(watch_direct_draw_t draw) { g_direct = draw; }
+
+static bool draw_direct(int offset)
+{
+    return g_direct && g_face_active &&
+           g_direct((const uint16_t *)g_views[g_cur].small.data, (const uint16_t *)g_views[!g_cur].small.data, offset, g_side);
+}
+
 static int wrap_style(int style) { return (style + WATCH_STYLE_COUNT) % WATCH_STYLE_COUNT; }
 
 static void set_offset(int offset)
 {
     const int side = offset < 0 ? 1 : offset > 0 ? -1 : g_side;
     if(side != g_side) {
+        if(!g_side && g_direct) lv_refr_now(NULL);   /* 還沒送出的更新先送完，才不會蓋到滑動畫面 */
         g_side = side;
         draw_slot(!g_cur, wrap_style(g_style + side));
-        lv_obj_remove_flag(g_canvas[!g_cur], LV_OBJ_FLAG_HIDDEN);
     }
+    else if(offset == g_offset) return;
     g_offset = offset;
+    if(draw_direct(offset)) return;
+    if(g_side) lv_obj_remove_flag(g_canvas[!g_cur], LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_y(g_canvas[g_cur], offset);
     if(g_side) lv_obj_set_y(g_canvas[!g_cur], offset + g_side * LH * PX);
 }
@@ -498,6 +513,10 @@ static void set_offset(int offset)
 static void slide_finish(void)
 {
     const bool changed = g_side && LV_ABS(g_offset) >= LH * PX;
+    /* 直接送的時候，最後一格已經是定位後的樣子，不用叫 LVGL 再整頁重畫一次 */
+    const bool on_screen = g_side && draw_direct(changed ? g_offset : 0);
+    lv_display_t * disp = lv_obj_get_display(g_canvas[0]);
+    if(on_screen) lv_display_enable_invalidation(disp, false);
     if(changed) {
         g_cur = !g_cur;
         g_style = wrap_style(g_style + g_side);
@@ -505,7 +524,10 @@ static void slide_finish(void)
     g_offset = g_side = 0;
     g_dragging = false;
     lv_obj_set_y(g_canvas[g_cur], 0);
+    lv_obj_remove_flag(g_canvas[g_cur], LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(g_canvas[!g_cur], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_update_layout(g_canvas[g_cur]);   /* 位置要在停用重畫時就算好 */
+    if(on_screen) lv_display_enable_invalidation(disp, true);
     if(changed) style_save();
 }
 
@@ -514,7 +536,7 @@ static void slide_done(lv_anim_t * a)
 {
     (void)a;
 #ifdef ESP_PLATFORM
-    ESP_LOGI("watch", "slide: %d frames in %d ms", g_slide_frames, SLIDE_MS);
+    ESP_LOGI("watch", "slide: %d frames in %d ms", g_slide_frames, (int)lv_tick_elaps(g_slide_tick));
 #endif
     slide_finish();
 }
@@ -523,6 +545,7 @@ static void slide_to(int target)
 {
     lv_anim_t a;
     g_slide_frames = 0;
+    g_slide_tick = lv_tick_get();
     g_target = target;
     lv_anim_init(&a);
     lv_anim_set_var(&a, &g_offset);

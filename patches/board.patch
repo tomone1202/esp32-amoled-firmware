@@ -236,7 +236,7 @@ index 8a4d89f..d45068e 100644
  LV_IMG_DECLARE(img_app_musicplayer);
 diff --git a/examples/factory/components/PixelGame/CMakeLists.txt b/examples/factory/components/PixelGame/CMakeLists.txt
 new file mode 100644
-index 0000000..a03087a
+index 0000000..271dcb4
 --- /dev/null
 +++ b/examples/factory/components/PixelGame/CMakeLists.txt
 @@ -0,0 +1,14 @@
@@ -244,12 +244,12 @@ index 0000000..a03087a
 +set(SIM_SRC "${CMAKE_CURRENT_LIST_DIR}/../../../../../sim/lvgl-sim/main/src")
 +
 +idf_component_register(
-+    SRCS "WatchPage.cpp" "PageFade.cpp"
++    SRCS "WatchPage.cpp" "PageFade.cpp" "SlideDirect.cpp"
 +         "${SIM_SRC}/game.c" "${SIM_SRC}/hero.c" "${SIM_SRC}/pix.c" "${SIM_SRC}/app_ui.c" "${SIM_SRC}/watch_styles.c"
 +    INCLUDE_DIRS "."
 +    PRIV_INCLUDE_DIRS "${SIM_SRC}" "shim"
 +    REQUIRES brookesia_core
-+    PRIV_REQUIRES esp32_s3_touch_amoled_2_16 nvs_flash system_status Weather
++    PRIV_REQUIRES esp32_s3_touch_amoled_2_16 esp_lcd nvs_flash system_status Weather
 +)
 +
 +# 模擬器程式常用一行多句的寫法，這個警告在原廠設定會變成錯誤
@@ -361,14 +361,105 @@ index 0000000..8087f3a
 +void pageFadeOut();
 +
 +} // namespace esp_brookesia::apps
+diff --git a/examples/factory/components/PixelGame/SlideDirect.cpp b/examples/factory/components/PixelGame/SlideDirect.cpp
+new file mode 100644
+index 0000000..0807ac7
+--- /dev/null
++++ b/examples/factory/components/PixelGame/SlideDirect.cpp
+@@ -0,0 +1,70 @@
++#include "SlideDirect.hpp"
++
++#include "bsp/display.h"
++#include "bsp/esp-bsp.h"
++#include "esp_attr.h"
++#include "esp_check.h"
++#include "esp_lcd_panel_io.h"
++#include "esp_log.h"
++#include "lvgl.h"
++
++#include "slide_compose.h"
++#include "watch_face.h"
++
++namespace esp_brookesia::apps {
++
++namespace {
++
++constexpr char TAG[] = "slide";
++// CO5300 的 QSPI 格式：最高位元組是寫入方式，指令放在中間
++constexpr int WRITE_COMMAND = 0x02 << 24;
++constexpr int WRITE_PIXELS = 0x32 << 24;
++constexpr int NOP = 0x00 << 8;
++constexpr int COLUMN_RANGE = 0x2A << 8;
++constexpr int ROW_RANGE = 0x2B << 8;
++constexpr int MEMORY_START = 0x2C << 8;
++constexpr int MEMORY_CONTINUE = 0x3C << 8;
++
++static_assert(BSP_LCD_H_RES == SLIDE_FULL && BSP_LCD_V_RES == SLIDE_FULL);
++
++// 兩塊輪流：一塊在傳的時候準備另一塊
++DMA_ATTR uint16_t s_strips[2][SLIDE_FULL * SLIDE_ROWS];
++esp_lcd_panel_io_handle_t s_io;
++
++esp_err_t send_frame(const uint16_t *cur, const uint16_t *next, int offset, int side)
++{
++    const int quarter = lv_display_get_rotation(lv_display_get_default());
++    constexpr uint8_t range[] = {0, 0, (SLIDE_FULL - 1) >> 8, (SLIDE_FULL - 1) & 0xFF};
++    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_io, WRITE_COMMAND | COLUMN_RANGE, range, sizeof(range)),
++                        TAG, "Set columns failed");
++    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_io, WRITE_COMMAND | ROW_RANGE, range, sizeof(range)),
++                        TAG, "Set rows failed");
++    for (int top = 0; top < SLIDE_FULL; top += SLIDE_ROWS) {
++        // 送出前驅動會等上一塊傳完，所以換回來用的那塊一定是空的
++        uint16_t *strip = s_strips[top / SLIDE_ROWS % 2];
++        slide_compose(strip, cur, next, offset, side, quarter, top);
++        ESP_RETURN_ON_ERROR(
++            esp_lcd_panel_io_tx_color(s_io, WRITE_PIXELS | (top == 0 ? MEMORY_START : MEMORY_CONTINUE),
++                                      strip, sizeof(s_strips[0])),
++            TAG, "Send row %d failed", top);
++    }
++    // 空指令會等最後一塊傳完，之後 LVGL 再用螢幕才不會撞在一起
++    return esp_lcd_panel_io_tx_param(s_io, WRITE_COMMAND | NOP, nullptr, 0);
++}
++
++} // namespace
++
++bool installSlideDirect()
++{
++    esp_lcd_panel_handle_t panel = nullptr;
++    if (bsp_display_get_handles(&panel, &s_io) != ESP_OK) {
++        ESP_LOGW(TAG, "Display handle unavailable, LVGL draws the slide");
++        return false;
++    }
++    watch_face_set_direct_draw([](const uint16_t *cur, const uint16_t *next, int offset, int side) {
++        return send_frame(cur, next, offset, side) == ESP_OK;
++    });
++    return true;
++}
++
++} // namespace esp_brookesia::apps
+diff --git a/examples/factory/components/PixelGame/SlideDirect.hpp b/examples/factory/components/PixelGame/SlideDirect.hpp
+new file mode 100644
+index 0000000..ad4ead1
+--- /dev/null
++++ b/examples/factory/components/PixelGame/SlideDirect.hpp
+@@ -0,0 +1,8 @@
++#pragma once
++
++namespace esp_brookesia::apps {
++
++/** 讓錶面上下滑直接送螢幕，不經過 LVGL。失敗時維持由 LVGL 畫。要持有 LVGL 鎖。 */
++bool installSlideDirect();
++
++} // namespace esp_brookesia::apps
 diff --git a/examples/factory/components/PixelGame/WatchPage.cpp b/examples/factory/components/PixelGame/WatchPage.cpp
 new file mode 100644
-index 0000000..ae7f2ea
+index 0000000..8afa3b3
 --- /dev/null
 +++ b/examples/factory/components/PixelGame/WatchPage.cpp
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,239 @@
 +#include "WatchPage.hpp"
 +#include "PageFade.hpp"
++#include "SlideDirect.hpp"
 +
 +#include <cstdlib>
 +#include <ctime>
@@ -592,6 +683,7 @@ index 0000000..ae7f2ea
 +    ESP_UTILS_CHECK_NULL_RETURN(s_watch, false, "Create watch page failed");
 +    lv_obj_add_flag(s_watch, LV_OBJ_FLAG_HIDDEN);
 +    watch_face_create(s_watch);
++    installSlideDirect();
 +    watch_face_set_active(false);
 +
 +    ESP_UTILS_CHECK_NULL_RETURN(

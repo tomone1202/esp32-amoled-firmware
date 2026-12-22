@@ -128,6 +128,7 @@ idf.py -p COM3 monitor
 | 錶面的對戰款、上下滑切換 | `app_ui.c` |
 | 錶面的簡約、霓虹、風景款 | `watch_styles.c` |
 | 畫圖與文字底層、局部重畫 | `pix.c` |
+| 上下滑時的畫面合成（放大、拼接、轉向） | `slide_compose.h` |
 
 板子專用的在 `C:\esp\waveshare-s3-amoled\examples\factory`。
 
@@ -141,6 +142,7 @@ idf.py -p COM3 monitor
 | 天氣 | `components\Weather`：縣市與解析在 `weather_data.cpp`，抓資料在 `weather_service.cpp`，畫面在 `WeatherApp.cpp` |
 | IO18 實體鍵 | 判斷在 `main\home_key.h`，動作在 `main\main.cpp` 的 `poll_home_key` |
 | 換頁淡入淡出 | `components\PixelGame\PageFade.cpp` |
+| 錶面上下滑直接送螢幕 | `components\PixelGame\SlideDirect.cpp` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
 
 **改了中文字，要重產字型**，不然新的字畫不出來：
@@ -168,7 +170,11 @@ python -I components\app_fonts\gen_zh_ui.py
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
 - **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。
 
-螢幕傳輸時脈試過從 40 MHz 改成 80 MHz：錶面滑動一樣是 260 ms 內 5 格，沒有變快，所以留在 40。瓶頸在畫圖，不在傳輸。
+錶面上下滑不經過 LVGL，直接把兩張 120x120 小圖放大送出。這樣每次滑動從 5 格變 10 格（約每秒 34 格）。滑動途中不要讓 LVGL 畫東西，會蓋到滑動畫面。
+
+螢幕傳輸時脈**留在 40 MHz**。80 MHz 滑動可以到 15 格，但對戰錶面正著拿時，角色左緣上方會出現垂直的黑色虛線，退回 40 就沒有。推測是每次傳送的第一個像素壞掉，沒有用儀器確認。
+
+螢幕的同步線（LCD_TE）只拉到測試點 TP3，沒有接到晶片。試過改用 CO5300 的 45h 指令讀掃描位置，每次都回 0，沒查出是晶片不回報還是讀法不對。
 
 ## 9. 把改動存回這個 repo
 
