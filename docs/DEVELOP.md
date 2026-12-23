@@ -117,11 +117,17 @@ idf.py -p COM3 app-flash
 idf.py -p COM3 monitor
 ```
 
-**從電腦滑動板子**：接著 USB，按視窗上的箭頭或鍵盤方向鍵。開著時會占住連接埠，燒錄或看日誌前先關掉。
+**從電腦遙控板子**：接著 USB，用「板子遙控」滑動、調亮度。會自己找連接埠，每次送完就放開，開著也能燒錄。建置只用 Windows 內建的編譯器，並在桌面放捷徑：
 
 ```powershell
-pwsh -STA -File tools\swipe.ps1 -Port COM3
-pwsh -File tools\swipe.ps1 -Port COM3 -Swipe left   # 不開視窗，只滑一次
+.\tools\remote\build.ps1
+```
+
+不開視窗、只送一個指令（結束碼 0 是板子有回應）：
+
+```powershell
+Start-Process -Wait .\tools\remote\板子遙控.exe left              # up、down、left、right
+Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 100
 ```
 
 ## 7. 要改哪個檔
@@ -150,7 +156,7 @@ pwsh -File tools\swipe.ps1 -Port COM3 -Swipe left   # 不開視窗，只滑一�
 | IO18 實體鍵 | 判斷在 `main\home_key.h`，動作在 `main\main.cpp` 的 `poll_home_key` |
 | 換頁淡入淡出 | `components\PixelGame\PageFade.cpp` |
 | 錶面上下滑直接送螢幕 | `components\PixelGame\SlideDirect.cpp` |
-| 從 USB 收滑動指令 | 座標計算在 `main\swipe_path.h`，接收在 `main\usb_swipe.cpp`；電腦端是這個 repo 的 `tools\swipe.ps1` |
+| 從 USB 收遙控指令（滑動、亮度） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
 
 **改了中文字，要重產字型**，不然新的字畫不出來：

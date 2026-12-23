@@ -256,10 +256,10 @@ index 0000000..271dcb4
 +target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-misleading-indentation)
 diff --git a/examples/factory/components/PixelGame/PageFade.cpp b/examples/factory/components/PixelGame/PageFade.cpp
 new file mode 100644
-index 0000000..efcb69e
+index 0000000..fda2ab3
 --- /dev/null
 +++ b/examples/factory/components/PixelGame/PageFade.cpp
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,103 @@
 +#include "PageFade.hpp"
 +
 +#include "bsp/display.h"
@@ -345,13 +345,30 @@ index 0000000..efcb69e
 +    fade_in(FALLBACK_MS);
 +}
 +
++int screenBrightness()
++{
++    return s_running ? s_target : bsp_display_brightness_get();
++}
++
++void setScreenBrightness(int percent)
++{
++    s_target = percent;
++    if (s_waiting) {   // 正全暗等畫面：先不亮，等一下直接亮到新的亮度
++        fade_in(FALLBACK_MS);
++        return;
++    }
++    lv_anim_delete(&s_level, nullptr);
++    s_running = false;
++    set_level(percent);
++}
++
 +} // namespace esp_brookesia::apps
 diff --git a/examples/factory/components/PixelGame/PageFade.hpp b/examples/factory/components/PixelGame/PageFade.hpp
 new file mode 100644
-index 0000000..8087f3a
+index 0000000..3eb1479
 --- /dev/null
 +++ b/examples/factory/components/PixelGame/PageFade.hpp
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,18 @@
 +#pragma once
 +
 +namespace esp_brookesia::apps {
@@ -362,6 +379,12 @@ index 0000000..8087f3a
 + * 同一次換頁重複呼叫沒關係。要在 LVGL 執行緒、改畫面之前呼叫。
 + */
 +void pageFadeOut();
++
++/** 使用者設定的亮度（0 到 100）。換頁變暗的途中也回原本的值。要在 LVGL 執行緒或拿著 LVGL 鎖時呼叫。 */
++int screenBrightness();
++
++/** 改亮度。正在換頁時也不會被淡入淡出蓋回去。呼叫條件同上。 */
++void setScreenBrightness(int percent);
 +
 +} // namespace esp_brookesia::apps
 diff --git a/examples/factory/components/PixelGame/SlideDirect.cpp b/examples/factory/components/PixelGame/SlideDirect.cpp
@@ -23399,14 +23422,14 @@ index f9bbe81..81f7956 100644
  
  esp_err_t bsp_display_backlight_on(void)
 diff --git a/examples/factory/main/CMakeLists.txt b/examples/factory/main/CMakeLists.txt
-index a548c26..0f9e12b 100644
+index a548c26..5b24566 100644
 --- a/examples/factory/main/CMakeLists.txt
 +++ b/examples/factory/main/CMakeLists.txt
 @@ -1,22 +1,27 @@
  idf_component_register(
      SRCS
          "main.cpp"
-+        "usb_swipe.cpp"
++        "usb_remote.cpp"
      INCLUDE_DIRS "."
      REQUIRES
 +        app_fonts
@@ -23474,7 +23497,7 @@ index 0000000..4434f29
 +    return HOME_KEY_NONE;
 +}
 diff --git a/examples/factory/main/main.cpp b/examples/factory/main/main.cpp
-index fa2509a..8d5997e 100644
+index fa2509a..6981951 100644
 --- a/examples/factory/main/main.cpp
 +++ b/examples/factory/main/main.cpp
 @@ -15,6 +15,8 @@
@@ -23508,7 +23531,7 @@ index fa2509a..8d5997e 100644
  #include "storage_service.h"
  #include "system_status.hpp"
  #include "ui_diagnostics.hpp"
-+#include "usb_swipe.hpp"
++#include "usb_remote.hpp"
 +#include "weather_service.hpp"
  
  #ifdef ESP_UTILS_LOG_TAG
@@ -23664,11 +23687,112 @@ index fa2509a..8d5997e 100644
      ESP_UTILS_CHECK_ERROR_EXIT(
          ui_diagnostics_start(phone, display), "Start UI diagnostics failed"
      );
-+    const esp_err_t swipe_result = usb_swipe_start(phone->getTouchDevice());
-+    if (swipe_result != ESP_OK) {
-+        ESP_UTILS_LOGW("USB swipe control unavailable: %s", esp_err_to_name(swipe_result));
++    const esp_err_t remote_result = usb_remote_start(phone->getTouchDevice());
++    if (remote_result != ESP_OK) {
++        ESP_UTILS_LOGW("USB remote control unavailable: %s", esp_err_to_name(remote_result));
 +    }
  }
+diff --git a/examples/factory/main/remote_command.h b/examples/factory/main/remote_command.h
+new file mode 100644
+index 0000000..11a5022
+--- /dev/null
++++ b/examples/factory/main/remote_command.h
+@@ -0,0 +1,95 @@
++/* 電腦送來的遙控指令：解讀文字，以及算出滑動時每個時間點手指該在哪。
++ * 只有計算，不碰硬體，電腦上也能測。
++ *   u d l r     手指往上、下、左、右滑
++ *   b60 加換行  亮度設成 60%
++ *   b 加換行    問現在的亮度 */
++#pragma once
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define SWIPE_SCREEN 480
++#define SWIPE_NEAR 120   /* 起點與終點都離邊緣夠遠，不會觸發系統的邊緣手勢 */
++#define SWIPE_FAR 360
++#define SWIPE_MS 200
++
++typedef struct {
++    int x;
++    int y;
++} swipe_point_t;
++
++#define REMOTE_BRIGHTNESS_MIN 20   /* 跟設定頁的滑桿一樣，再暗會看不到 */
++#define REMOTE_BRIGHTNESS_MAX 100
++
++typedef enum { REMOTE_NONE, REMOTE_SWIPE, REMOTE_GET_BRIGHTNESS, REMOTE_SET_BRIGHTNESS } remote_event_t;
++
++typedef struct {
++    bool in_brightness;   /* 收到 b，等數字和換行 */
++    bool has_value;
++    int value;            /* REMOTE_SET_BRIGHTNESS 時是亮度 */
++} remote_parser_t;
++
++static inline bool swipe_is_direction(char direction)
++{
++    return direction == 'u' || direction == 'd' || direction == 'l' || direction == 'r';
++}
++
++/* 一次餵一個字元。看不懂的字元不理；REMOTE_SWIPE 時方向就是這個字元 */
++static inline remote_event_t remote_parse(remote_parser_t *parser, char key)
++{
++    if (parser->in_brightness) {
++        if (key >= '0' && key <= '9') {
++            parser->has_value = true;
++            if (parser->value <= REMOTE_BRIGHTNESS_MAX) {   /* 已經超過就不再加，避免溢位 */
++                parser->value = parser->value * 10 + (key - '0');
++            }
++            return REMOTE_NONE;
++        }
++        parser->in_brightness = false;
++        if (key == '\n') {
++            if (!parser->has_value) {
++                return REMOTE_GET_BRIGHTNESS;
++            }
++            const bool valid = parser->value >= REMOTE_BRIGHTNESS_MIN && parser->value <= REMOTE_BRIGHTNESS_MAX;
++            return valid ? REMOTE_SET_BRIGHTNESS : REMOTE_NONE;
++        }
++    }
++    if (key == 'b') {
++        parser->in_brightness = true;
++        parser->has_value = false;
++        parser->value = 0;
++        return REMOTE_NONE;
++    }
++    return swipe_is_direction(key) ? REMOTE_SWIPE : REMOTE_NONE;
++}
++
++/* 使用者看到的畫面座標 */
++static inline swipe_point_t swipe_point(char direction, uint32_t elapsed_ms)
++{
++    const int elapsed = elapsed_ms < SWIPE_MS ? (int)elapsed_ms : SWIPE_MS;
++    const int moved = (SWIPE_FAR - SWIPE_NEAR) * elapsed / SWIPE_MS;
++    const int middle = SWIPE_SCREEN / 2;
++    const bool backward = direction == 'u' || direction == 'l';
++    const int along = backward ? SWIPE_FAR - moved : SWIPE_NEAR + moved;
++    const bool vertical = direction == 'u' || direction == 'd';
++    const swipe_point_t point = {vertical ? middle : along, vertical ? along : middle};
++    return point;
++}
++
++/* LVGL 會照畫面轉向換算觸控座標，所以先反著換算回觸控晶片的座標。quarter：轉了幾個 90 度 */
++static inline swipe_point_t swipe_to_raw(swipe_point_t point, int quarter)
++{
++    const int last = SWIPE_SCREEN - 1;
++    swipe_point_t raw = point;
++    if (quarter == 1) {
++        raw.x = point.y;
++        raw.y = last - point.x;
++    } else if (quarter == 2) {
++        raw.x = last - point.x;
++        raw.y = last - point.y;
++    } else if (quarter == 3) {
++        raw.x = last - point.y;
++        raw.y = point.x;
++    }
++    return raw;
++}
 diff --git a/examples/factory/main/screen_rotate.h b/examples/factory/main/screen_rotate.h
 new file mode 100644
 index 0000000..47a3682
@@ -23758,85 +23882,28 @@ index 17661c7..fea87bc 100644
      for (auto &bar : gesture.indicator_bars) {
          bar.animation.scale_back_time_ms = 16;
      }
-diff --git a/examples/factory/main/swipe_path.h b/examples/factory/main/swipe_path.h
+diff --git a/examples/factory/main/usb_remote.cpp b/examples/factory/main/usb_remote.cpp
 new file mode 100644
-index 0000000..205881e
+index 0000000..9b3d477
 --- /dev/null
-+++ b/examples/factory/main/swipe_path.h
-@@ -0,0 +1,52 @@
-+/* 電腦送來的滑動：算出每個時間點手指該在哪。只有計算，不碰硬體，電腦上也能測。 */
-+#pragma once
-+
-+#include <stdbool.h>
-+#include <stdint.h>
-+
-+#define SWIPE_SCREEN 480
-+#define SWIPE_NEAR 120   /* 起點與終點都離邊緣夠遠，不會觸發系統的邊緣手勢 */
-+#define SWIPE_FAR 360
-+#define SWIPE_MS 200
-+
-+typedef struct {
-+    int x;
-+    int y;
-+} swipe_point_t;
-+
-+/* u d l r：手指往上、下、左、右滑 */
-+static inline bool swipe_is_direction(char direction)
-+{
-+    return direction == 'u' || direction == 'd' || direction == 'l' || direction == 'r';
-+}
-+
-+/* 使用者看到的畫面座標 */
-+static inline swipe_point_t swipe_point(char direction, uint32_t elapsed_ms)
-+{
-+    const int elapsed = elapsed_ms < SWIPE_MS ? (int)elapsed_ms : SWIPE_MS;
-+    const int moved = (SWIPE_FAR - SWIPE_NEAR) * elapsed / SWIPE_MS;
-+    const int middle = SWIPE_SCREEN / 2;
-+    const bool backward = direction == 'u' || direction == 'l';
-+    const int along = backward ? SWIPE_FAR - moved : SWIPE_NEAR + moved;
-+    const bool vertical = direction == 'u' || direction == 'd';
-+    const swipe_point_t point = {vertical ? middle : along, vertical ? along : middle};
-+    return point;
-+}
-+
-+/* LVGL 會照畫面轉向換算觸控座標，所以先反著換算回觸控晶片的座標。quarter：轉了幾個 90 度 */
-+static inline swipe_point_t swipe_to_raw(swipe_point_t point, int quarter)
-+{
-+    const int last = SWIPE_SCREEN - 1;
-+    swipe_point_t raw = point;
-+    if (quarter == 1) {
-+        raw.x = point.y;
-+        raw.y = last - point.x;
-+    } else if (quarter == 2) {
-+        raw.x = last - point.x;
-+        raw.y = last - point.y;
-+    } else if (quarter == 3) {
-+        raw.x = last - point.y;
-+        raw.y = point.x;
-+    }
-+    return raw;
-+}
-diff --git a/examples/factory/main/usb_swipe.cpp b/examples/factory/main/usb_swipe.cpp
-new file mode 100644
-index 0000000..9dc26ec
---- /dev/null
-+++ b/examples/factory/main/usb_swipe.cpp
-@@ -0,0 +1,79 @@
-+#include "usb_swipe.hpp"
++++ b/examples/factory/main/usb_remote.cpp
+@@ -0,0 +1,101 @@
++#include "usb_remote.hpp"
 +
 +#include <atomic>
 +
++#include "PageFade.hpp"
 +#include "driver/usb_serial_jtag.h"
 +#include "esp_check.h"
 +#include "esp_log.h"
 +#include "esp_lv_adapter.h"
 +#include "freertos/FreeRTOS.h"
 +#include "freertos/task.h"
-+#include "swipe_path.h"
++#include "remote_command.h"
 +
 +namespace {
 +
-+constexpr char TAG[] = "usb_swipe";
++constexpr char TAG[] = "usb_remote";   // 電腦端靠這個標籤認回應，改了要一起改 BoardRemote.cs
 +
 +lv_indev_read_cb_t s_read_touch;   // 原本讀觸控晶片的函式
 +std::atomic<char> s_pending{0};    // 序列埠收到、還沒開始的滑動
@@ -23871,20 +23938,41 @@ index 0000000..9dc26ec
 +    }
 +}
 +
++void handle_brightness(bool change, int percent)
++{
++    if (esp_lv_adapter_lock(-1) != ESP_OK) {
++        ESP_LOGW(TAG, "Lock LVGL failed");
++        return;
++    }
++    if (change) {
++        esp_brookesia::apps::setScreenBrightness(percent);
++    }
++    const int current = esp_brookesia::apps::screenBrightness();
++    esp_lv_adapter_unlock();
++    ESP_LOGI(TAG, "brightness %d", current);
++}
++
 +void receive_task(void *)
 +{
++    remote_parser_t parser = {};
 +    while (true) {
 +        char key = 0;
-+        if (usb_serial_jtag_read_bytes(&key, 1, portMAX_DELAY) == 1 && swipe_is_direction(key)) {
++        if (usb_serial_jtag_read_bytes(&key, 1, portMAX_DELAY) != 1) {
++            continue;
++        }
++        const remote_event_t event = remote_parse(&parser, key);
++        if (event == REMOTE_SWIPE) {
 +            ESP_LOGI(TAG, "swipe %c", key);
 +            s_pending = key;
++        } else if (event != REMOTE_NONE) {
++            handle_brightness(event == REMOTE_SET_BRIGHTNESS, parser.value);
 +        }
 +    }
 +}
 +
 +} // namespace
 +
-+esp_err_t usb_swipe_start(lv_indev_t *touch)
++esp_err_t usb_remote_start(lv_indev_t *touch)
 +{
 +    ESP_RETURN_ON_FALSE(touch != nullptr, ESP_ERR_INVALID_ARG, TAG, "No touch device");
 +    ESP_RETURN_ON_FALSE(s_read_touch == nullptr, ESP_ERR_INVALID_STATE, TAG, "Already started");
@@ -23896,24 +23984,24 @@ index 0000000..9dc26ec
 +    s_read_touch = lv_indev_get_read_cb(touch);
 +    lv_indev_set_read_cb(touch, read_touch_or_swipe);
 +    esp_lv_adapter_unlock();
-+    ESP_RETURN_ON_FALSE(xTaskCreate(receive_task, "usb_swipe", 3072, nullptr, 3, nullptr) == pdPASS,
++    ESP_RETURN_ON_FALSE(xTaskCreate(receive_task, TAG, 4096, nullptr, 3, nullptr) == pdPASS,
 +                        ESP_ERR_NO_MEM, TAG, "Create task failed");
-+    ESP_LOGI(TAG, "ready: send u, d, l or r");
++    ESP_LOGI(TAG, "ready");
 +    return ESP_OK;
 +}
-diff --git a/examples/factory/main/usb_swipe.hpp b/examples/factory/main/usb_swipe.hpp
+diff --git a/examples/factory/main/usb_remote.hpp b/examples/factory/main/usb_remote.hpp
 new file mode 100644
-index 0000000..c9097a1
+index 0000000..8522386
 --- /dev/null
-+++ b/examples/factory/main/usb_swipe.hpp
++++ b/examples/factory/main/usb_remote.hpp
 @@ -0,0 +1,7 @@
 +#pragma once
 +
 +#include "esp_err.h"
 +#include "lvgl.h"
 +
-+// 從 USB 序列埠收 u、d、l、r 四個字元，當成手指在 touch 上滑了一下。其他字元不理。
-+esp_err_t usb_swipe_start(lv_indev_t *touch);
++// 從 USB 序列埠收遙控指令（格式見 remote_command.h）：滑動當成手指在 touch 上滑了一下，亮度直接改螢幕。
++esp_err_t usb_remote_start(lv_indev_t *touch);
 diff --git a/examples/factory/sdkconfig.defaults b/examples/factory/sdkconfig.defaults
 index c02d936..6bc06a6 100644
 --- a/examples/factory/sdkconfig.defaults
