@@ -23399,11 +23399,14 @@ index f9bbe81..81f7956 100644
  
  esp_err_t bsp_display_backlight_on(void)
 diff --git a/examples/factory/main/CMakeLists.txt b/examples/factory/main/CMakeLists.txt
-index a548c26..9714756 100644
+index a548c26..0f9e12b 100644
 --- a/examples/factory/main/CMakeLists.txt
 +++ b/examples/factory/main/CMakeLists.txt
-@@ -3,20 +3,23 @@ idf_component_register(
+@@ -1,22 +1,27 @@
+ idf_component_register(
+     SRCS
          "main.cpp"
++        "usb_swipe.cpp"
      INCLUDE_DIRS "."
      REQUIRES
 +        app_fonts
@@ -23412,6 +23415,7 @@ index a548c26..9714756 100644
          ButtonTest
          draw
 +        esp_driver_gpio
++        esp_driver_usb_serial_jtag
          espressif__esp_lvgl_adapter
          Gallery
          MusicPlayer
@@ -23470,7 +23474,7 @@ index 0000000..4434f29
 +    return HOME_KEY_NONE;
 +}
 diff --git a/examples/factory/main/main.cpp b/examples/factory/main/main.cpp
-index fa2509a..348b073 100644
+index fa2509a..8d5997e 100644
 --- a/examples/factory/main/main.cpp
 +++ b/examples/factory/main/main.cpp
 @@ -15,6 +15,8 @@
@@ -23482,7 +23486,7 @@ index fa2509a..348b073 100644
  #include "esp_check.h"
  #include "esp_err.h"
  #include "esp_heap_caps.h"
-@@ -28,19 +30,24 @@
+@@ -28,19 +30,25 @@
  #include "Gallery.hpp"
  #include "MusicPlayer.hpp"
  #include "Motion.hpp"
@@ -23504,11 +23508,12 @@ index fa2509a..348b073 100644
  #include "storage_service.h"
  #include "system_status.hpp"
  #include "ui_diagnostics.hpp"
++#include "usb_swipe.hpp"
 +#include "weather_service.hpp"
  
  #ifdef ESP_UTILS_LOG_TAG
  #undef ESP_UTILS_LOG_TAG
-@@ -389,6 +396,80 @@ void co5300_flush_area(lv_event_t *event)
+@@ -389,6 +397,80 @@ void co5300_flush_area(lv_event_t *event)
      area->y2 = ((area->y2 >> 1) << 1) + 1;
  }
  
@@ -23589,7 +23594,7 @@ index fa2509a..348b073 100644
  lv_display_t *start_brookesia_display()
  {
      esp_lv_adapter_config_t adapter_config = ESP_LV_ADAPTER_DEFAULT_CONFIG();
-@@ -430,6 +511,10 @@ lv_display_t *start_brookesia_display()
+@@ -430,6 +512,10 @@ lv_display_t *start_brookesia_display()
          return nullptr;
      }
      lv_display_add_event_cb(display, co5300_flush_area, LV_EVENT_INVALIDATE_AREA, nullptr);
@@ -23600,7 +23605,7 @@ index fa2509a..348b073 100644
  
      esp_lcd_touch_handle_t touch = nullptr;
      if (bsp_touch_get_handle(&touch) != ESP_OK) {
-@@ -602,16 +687,23 @@ extern "C" void app_main(void)
+@@ -602,16 +688,23 @@ extern "C" void app_main(void)
          {"Motion",     []() -> systems::base::App * { return Motion::requestInstance(); }},
          {"Spectrum",   []() -> systems::base::App * { return SpecAnalyzer::requestInstance(); }},
          {"Draw",       []() -> systems::base::App * { return Drawpanel::requestInstance(); }},
@@ -23626,7 +23631,7 @@ index fa2509a..348b073 100644
          auto *app = shortcut.create();
          if (!app || phone->getManager().installApp(app) < systems::base::App::APP_ID_MIN) {
              ESP_UTILS_LOGE("Could not install %s", shortcut.name);
-@@ -624,8 +716,16 @@ extern "C" void app_main(void)
+@@ -624,8 +717,16 @@ extern "C" void app_main(void)
          LvLockGuard gui_guard;
          auto *status_timer = lv_timer_create(update_desktop_status, 1000, phone);
          ESP_UTILS_CHECK_NULL_EXIT(status_timer, "Create desktop timer failed");
@@ -23644,7 +23649,7 @@ index fa2509a..348b073 100644
  
          // The adapter starts before Brookesia builds its object tree.  Invalidate
          // the completed screen once so the first frame is not dependent on the
-@@ -643,6 +743,10 @@ extern "C" void app_main(void)
+@@ -643,6 +744,10 @@ extern "C" void app_main(void)
              "Battery/Wi-Fi status monitor unavailable: %s", esp_err_to_name(status_result)
          );
      }
@@ -23655,6 +23660,15 @@ index fa2509a..348b073 100644
  
      {
          LvLockGuard gui_guard;
+@@ -661,4 +766,8 @@ extern "C" void app_main(void)
+     ESP_UTILS_CHECK_ERROR_EXIT(
+         ui_diagnostics_start(phone, display), "Start UI diagnostics failed"
+     );
++    const esp_err_t swipe_result = usb_swipe_start(phone->getTouchDevice());
++    if (swipe_result != ESP_OK) {
++        ESP_UTILS_LOGW("USB swipe control unavailable: %s", esp_err_to_name(swipe_result));
++    }
+ }
 diff --git a/examples/factory/main/screen_rotate.h b/examples/factory/main/screen_rotate.h
 new file mode 100644
 index 0000000..47a3682
@@ -23744,6 +23758,162 @@ index 17661c7..fea87bc 100644
      for (auto &bar : gesture.indicator_bars) {
          bar.animation.scale_back_time_ms = 16;
      }
+diff --git a/examples/factory/main/swipe_path.h b/examples/factory/main/swipe_path.h
+new file mode 100644
+index 0000000..205881e
+--- /dev/null
++++ b/examples/factory/main/swipe_path.h
+@@ -0,0 +1,52 @@
++/* 電腦送來的滑動：算出每個時間點手指該在哪。只有計算，不碰硬體，電腦上也能測。 */
++#pragma once
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define SWIPE_SCREEN 480
++#define SWIPE_NEAR 120   /* 起點與終點都離邊緣夠遠，不會觸發系統的邊緣手勢 */
++#define SWIPE_FAR 360
++#define SWIPE_MS 200
++
++typedef struct {
++    int x;
++    int y;
++} swipe_point_t;
++
++/* u d l r：手指往上、下、左、右滑 */
++static inline bool swipe_is_direction(char direction)
++{
++    return direction == 'u' || direction == 'd' || direction == 'l' || direction == 'r';
++}
++
++/* 使用者看到的畫面座標 */
++static inline swipe_point_t swipe_point(char direction, uint32_t elapsed_ms)
++{
++    const int elapsed = elapsed_ms < SWIPE_MS ? (int)elapsed_ms : SWIPE_MS;
++    const int moved = (SWIPE_FAR - SWIPE_NEAR) * elapsed / SWIPE_MS;
++    const int middle = SWIPE_SCREEN / 2;
++    const bool backward = direction == 'u' || direction == 'l';
++    const int along = backward ? SWIPE_FAR - moved : SWIPE_NEAR + moved;
++    const bool vertical = direction == 'u' || direction == 'd';
++    const swipe_point_t point = {vertical ? middle : along, vertical ? along : middle};
++    return point;
++}
++
++/* LVGL 會照畫面轉向換算觸控座標，所以先反著換算回觸控晶片的座標。quarter：轉了幾個 90 度 */
++static inline swipe_point_t swipe_to_raw(swipe_point_t point, int quarter)
++{
++    const int last = SWIPE_SCREEN - 1;
++    swipe_point_t raw = point;
++    if (quarter == 1) {
++        raw.x = point.y;
++        raw.y = last - point.x;
++    } else if (quarter == 2) {
++        raw.x = last - point.x;
++        raw.y = last - point.y;
++    } else if (quarter == 3) {
++        raw.x = last - point.y;
++        raw.y = point.x;
++    }
++    return raw;
++}
+diff --git a/examples/factory/main/usb_swipe.cpp b/examples/factory/main/usb_swipe.cpp
+new file mode 100644
+index 0000000..9dc26ec
+--- /dev/null
++++ b/examples/factory/main/usb_swipe.cpp
+@@ -0,0 +1,79 @@
++#include "usb_swipe.hpp"
++
++#include <atomic>
++
++#include "driver/usb_serial_jtag.h"
++#include "esp_check.h"
++#include "esp_log.h"
++#include "esp_lv_adapter.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++#include "swipe_path.h"
++
++namespace {
++
++constexpr char TAG[] = "usb_swipe";
++
++lv_indev_read_cb_t s_read_touch;   // 原本讀觸控晶片的函式
++std::atomic<char> s_pending{0};    // 序列埠收到、還沒開始的滑動
++char s_active;                     // 正在滑的方向；以下兩個只在 LVGL 執行緒用
++uint32_t s_started;
++
++// 換頁手勢只看真觸控那個裝置，所以滑動要從同一個裝置送進去
++void read_touch_or_swipe(lv_indev_t *indev, lv_indev_data_t *data)
++{
++    s_read_touch(indev, data);
++    if (data->state == LV_INDEV_STATE_PRESSED) {   // 真的手指優先
++        s_active = 0;
++        s_pending = 0;
++        return;
++    }
++    if (s_active == 0) {
++        s_active = s_pending.exchange(0);
++        if (s_active == 0) {
++            return;
++        }
++        s_started = lv_tick_get();
++    }
++    const uint32_t elapsed = lv_tick_elaps(s_started);
++    const auto rotation = lv_display_get_rotation(lv_indev_get_display(indev));
++    const swipe_point_t point = swipe_to_raw(swipe_point(s_active, elapsed), static_cast<int>(rotation));
++    data->point.x = point.x;
++    data->point.y = point.y;
++    if (elapsed < SWIPE_MS) {
++        data->state = LV_INDEV_STATE_PRESSED;
++    } else {
++        s_active = 0;   // 這一次回報放開，位置停在終點
++    }
++}
++
++void receive_task(void *)
++{
++    while (true) {
++        char key = 0;
++        if (usb_serial_jtag_read_bytes(&key, 1, portMAX_DELAY) == 1 && swipe_is_direction(key)) {
++            ESP_LOGI(TAG, "swipe %c", key);
++            s_pending = key;
++        }
++    }
++}
++
++} // namespace
++
++esp_err_t usb_swipe_start(lv_indev_t *touch)
++{
++    ESP_RETURN_ON_FALSE(touch != nullptr, ESP_ERR_INVALID_ARG, TAG, "No touch device");
++    ESP_RETURN_ON_FALSE(s_read_touch == nullptr, ESP_ERR_INVALID_STATE, TAG, "Already started");
++    if (!usb_serial_jtag_is_driver_installed()) {
++        usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
++        ESP_RETURN_ON_ERROR(usb_serial_jtag_driver_install(&config), TAG, "Install USB serial failed");
++    }
++    ESP_RETURN_ON_ERROR(esp_lv_adapter_lock(-1), TAG, "Lock LVGL failed");
++    s_read_touch = lv_indev_get_read_cb(touch);
++    lv_indev_set_read_cb(touch, read_touch_or_swipe);
++    esp_lv_adapter_unlock();
++    ESP_RETURN_ON_FALSE(xTaskCreate(receive_task, "usb_swipe", 3072, nullptr, 3, nullptr) == pdPASS,
++                        ESP_ERR_NO_MEM, TAG, "Create task failed");
++    ESP_LOGI(TAG, "ready: send u, d, l or r");
++    return ESP_OK;
++}
+diff --git a/examples/factory/main/usb_swipe.hpp b/examples/factory/main/usb_swipe.hpp
+new file mode 100644
+index 0000000..c9097a1
+--- /dev/null
++++ b/examples/factory/main/usb_swipe.hpp
+@@ -0,0 +1,7 @@
++#pragma once
++
++#include "esp_err.h"
++#include "lvgl.h"
++
++// 從 USB 序列埠收 u、d、l、r 四個字元，當成手指在 touch 上滑了一下。其他字元不理。
++esp_err_t usb_swipe_start(lv_indev_t *touch);
 diff --git a/examples/factory/sdkconfig.defaults b/examples/factory/sdkconfig.defaults
 index c02d936..6bc06a6 100644
 --- a/examples/factory/sdkconfig.defaults
