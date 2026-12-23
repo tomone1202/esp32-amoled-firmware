@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-/** parent 要是 480x480、可點擊。small 用在星期和節日，large 用在年月。 */
+/** parent 要是 480x480、可點擊。平常都用 large，節日太多放不下時才用 small。 */
 void calendar_view_create(lv_obj_t * parent, const lv_font_t * small, const lv_font_t * large);
 /** 換了一天才會重畫，並跳到今天那個月。 */
 void calendar_view_set_today(int year, int month, int day);
