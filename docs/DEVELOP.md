@@ -131,7 +131,9 @@ Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 1
 Start-Process -Wait .\tools\remote\板子遙控.exe 'open 天氣'       # 桌面上的 App 名稱
 ```
 
-App 清單由板子提供，加了新 App 會自動出現。圖示要自己補：在 `tools\remote\gen_icons.py` 的 `APPS` 加一行，再跑：
+第一格「桌面」是回到板子的桌面第一頁（`open 桌面` 也可以）。後面的 App 清單由板子提供，加了新 App 會自動出現。
+
+**App 圖示**的原稿是 `tools\remote\icons` 裡 112x112 的 PNG，檔名就是 App 在桌面上的名稱。韌體用的 `.c` 由它產生，不要手改。加或改圖示時，放好 PNG，在 `tools\remote\gen_icons.py` 的 `APPS` 補一行，再跑（韌體也要重編）：
 
 ```powershell
 python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/components
@@ -206,7 +208,9 @@ python components\app_fonts\gen_extra.py C:/esp/fonts
 - **一次重畫整頁，滑動會失靈**：畫面更新和觸控讀取在同一條執行緒。新畫面要走 `pix_begin`／`pix_present`，只重畫有變的地方。
 - **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
 - **堆疊在 PSRAM 的執行緒不能讀寫 flash（NVS、SPIFFS）**：一碰就當機重開。要在別的執行緒讀寫。
-- **韌體快滿了**：主程式分割區 8 MB，目前用 7.76 MB，剩約 0.6 MB。
+- **韌體空間**：主程式分割區是 8,388,608 位元組，目前用約 6.91 MB，剩約 1.47 MB。看哪裡占空間：`python -m esp_idf_size --files build\amoled_216_factory.map`（要在 ESP-IDF 的環境裡跑）。
+- **英文字型只開有用到的大小**：34、36、38、42 已關掉（`sdkconfig.defaults`）。程式要用到時再打開，不然會編不過。
+- **改 `sdkconfig.defaults` 不會影響已經存在的 `sdkconfig`**：兩邊都要改，或刪掉 `sdkconfig` 重新產生。
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
 - **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。
 

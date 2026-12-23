@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $exe = Join-Path $PSScriptRoot '板子遙控.exe'
-# App 圖示包進 exe，資源名稱就是檔名（icons 由 gen_icons.py 產生）
+# App 圖示包進 exe，資源名稱就是檔名
 $icons = Get-ChildItem "$PSScriptRoot\icons\*.png" | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
 
 & "$framework\csc.exe" /nologo /codepage:65001 /optimize /target:winexe "/out:$exe" `

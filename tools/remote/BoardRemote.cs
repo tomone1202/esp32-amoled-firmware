@@ -59,11 +59,14 @@ static class Board
             throw new InvalidOperationException("板子存登入資料失敗");
     }
 
+    // 「桌面」不是 App，但用起來一樣，所以排在清單第一個
+    static readonly BoardApp Desktop = new BoardApp { Id = 0, Name = "桌面" };
+
     // 清單由板子給，韌體加了新 App 這裡不用改
     public static List<BoardApp> GetApps()
     {
         var list = Request("o\n", "apps begin(.*?)usb_remote: apps end");
-        var apps = new List<BoardApp>();
+        var apps = new List<BoardApp> { Desktop };
         foreach (Match match in Regex.Matches(list, @"usb_remote: app (\d+) ([^\r\n\x1b]+)"))
             apps.Add(new BoardApp { Id = int.Parse(match.Groups[1].Value), Name = match.Groups[2].Value });
         return apps;
@@ -71,7 +74,9 @@ static class Board
 
     public static void OpenApp(BoardApp app)
     {
-        if (Request("o" + app.Id + "\n", "open " + app.Id + " (ok|failed)", OpenTimeoutMs) != "ok")
+        var command = app == Desktop ? "h" : "o" + app.Id + "\n";
+        var reply = app == Desktop ? "desktop (ok|failed)" : "open " + app.Id + " (ok|failed)";
+        if (Request(command, reply, OpenTimeoutMs) != "ok")
             throw new InvalidOperationException("板子打不開「" + app.Name + "」");
     }
 
