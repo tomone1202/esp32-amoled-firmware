@@ -1,8 +1,9 @@
-// 板子遙控：按箭頭或鍵盤方向鍵滑動板子，拉滑桿調亮度。
+// 板子遙控：按箭頭或鍵盤方向鍵滑動板子，拉滑桿調亮度，點圖示打開 App。
 // 用 Windows 內建的 C# 編譯器建置（見 build.ps1），所以只用 C# 5 的語法。
 //   板子遙控.exe                  開視窗
 //   板子遙控.exe left             只滑一次（up、down、left、right）
 //   板子遙控.exe brightness 60    設亮度（20 到 100）
+//   板子遙控.exe open 天氣        打開 App（名稱跟桌面上的一樣）
 // 帶參數時不開視窗；結束碼 0＝板子有回應，1＝失敗，原因寫到 stderr。
 using System;
 using System.Collections.Generic;
@@ -16,12 +17,20 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+class BoardApp
+{
+    public int Id;
+    public string Name;
+}
+
 // 指令格式在板子端的 main\remote_command.h，回應是 usb_remote 印的日誌
 static class Board
 {
     public const int MinBrightness = 20;
     public const int MaxBrightness = 100;
     const int ReplyTimeoutMs = 1000;
+    const int OpenTimeoutMs = 5000;   // 有些 App 要載字型、掛記憶卡，開比較久
+    const int ChunkSize = 48;
 
     static readonly object gate = new object();   // 一次只送一個指令
     static string lastPort;
@@ -41,14 +50,39 @@ static class Board
         Request("b" + percent + "\n", @"brightness (" + percent + @")\s");
     }
 
-    static string Request(string command, string reply)
+    public static void SaveSpotifyLogin(string clientId, string refreshToken)
+    {
+        GetBrightness();   // 先確認對面真的是這套韌體，才把憑證送出去
+        // 最後附上憑證長度，中途斷掉或掉字時板子才不會存到壞的
+        var command = "s" + clientId + " " + refreshToken + " " + refreshToken.Length + "\n";
+        if (Request(command, "login (saved|failed)") != "saved")
+            throw new InvalidOperationException("板子存登入資料失敗");
+    }
+
+    // 清單由板子給，韌體加了新 App 這裡不用改
+    public static List<BoardApp> GetApps()
+    {
+        var list = Request("o\n", "apps begin(.*?)usb_remote: apps end");
+        var apps = new List<BoardApp>();
+        foreach (Match match in Regex.Matches(list, @"usb_remote: app (\d+) ([^\r\n\x1b]+)"))
+            apps.Add(new BoardApp { Id = int.Parse(match.Groups[1].Value), Name = match.Groups[2].Value });
+        return apps;
+    }
+
+    public static void OpenApp(BoardApp app)
+    {
+        if (Request("o" + app.Id + "\n", "open " + app.Id + " (ok|failed)", OpenTimeoutMs) != "ok")
+            throw new InvalidOperationException("板子打不開「" + app.Name + "」");
+    }
+
+    static string Request(string command, string reply, int timeoutMs = ReplyTimeoutMs)
     {
         lock (gate)
         {
             try
             {
                 if (lastPort == null) lastPort = FindPort();
-                return Send(lastPort, command, new Regex("usb_remote: " + reply));
+                return Send(lastPort, command, new Regex("usb_remote: " + reply, RegexOptions.Singleline), timeoutMs);
             }
             catch
             {
@@ -65,30 +99,39 @@ static class Board
         using (var searcher = new ManagementObjectSearcher(query))
         using (var devices = searcher.Get())
         {
+            string found = null;
             foreach (ManagementBaseObject device in devices)
             {
                 var match = Regex.Match((string)device["Name"], @"\((COM\d+)\)");
-                if (match.Success) return match.Groups[1].Value;
+                if (!match.Success) continue;
+                if (found != null) throw new InvalidOperationException("接了兩塊以上的 ESP32，請只留一塊");
+                found = match.Groups[1].Value;
             }
+            if (found != null) return found;
         }
         throw new InvalidOperationException("找不到板子，請接上 USB");
     }
 
     // 每次送完就關閉連接埠，視窗開著也能燒錄、看日誌
-    static string Send(string port, string command, Regex reply)
+    static string Send(string port, string command, Regex reply, int timeoutMs)
     {
         using (var serial = new SerialPort(port, 115200))
         {
             serial.DtrEnable = false;   // 這兩條線會讓板子重開，不要動
             serial.RtsEnable = false;
             serial.WriteTimeout = 500;
+            serial.Encoding = System.Text.Encoding.UTF8;   // App 名稱是中文
             serial.Open();
             serial.DiscardInBuffer();
-            serial.Write(command);
+            for (var at = 0; at < command.Length; at += ChunkSize)   // 板子的接收緩衝只有 256 字元，長的分段送
+            {
+                if (at > 0) Thread.Sleep(10);
+                serial.Write(command.Substring(at, Math.Min(ChunkSize, command.Length - at)));
+            }
 
             var received = "";
             var clock = Stopwatch.StartNew();
-            while (clock.ElapsedMilliseconds < ReplyTimeoutMs)
+            while (clock.ElapsedMilliseconds < timeoutMs)
             {
                 received += serial.ReadExisting();
                 var match = reply.Match(received);
@@ -107,9 +150,18 @@ class RemoteForm : Form
     static readonly Color Lit = Color.FromArgb(0x3D, 0x7E, 0xFF);
     static readonly Color Dim = Color.FromArgb(0xAE, 0xB6, 0xC2);
 
+    const int AppColumns = 4;
+    const int AppWidth = 84;
+    const int AppHeight = 96;
+    const int AppIcon = 56;
+
     readonly Label status = new Label();
     readonly Label brightnessText = new Label();
     readonly TrackBar brightness = new TrackBar();
+    readonly FlowLayoutPanel apps = new FlowLayoutPanel();
+    string shownApps = "";   // 目前畫出來的清單，一樣就不重畫
+    bool opening;
+    readonly Button login = new Button();
     readonly Dictionary<Keys, Button> buttons = new Dictionary<Keys, Button>();
     bool swiping;
     bool sendingBrightness;
@@ -122,7 +174,7 @@ class RemoteForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "板子遙控";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        ClientSize = new Size(272, 380);
+        ClientSize = new Size(272 + AppColumns * AppWidth + 16, 420);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -147,7 +199,21 @@ class RemoteForm : Form
         brightness.ValueChanged += async delegate { await SendBrightnessAsync(); };
         Controls.Add(brightness);
 
-        AddLabel(status, 12, 330, 248, 44, ContentAlignment.MiddleCenter);
+        apps.SetBounds(272, 12, AppColumns * AppWidth + 4, 396);
+        apps.AutoScroll = true;   // App 多到放不下時可以捲
+        Controls.Add(apps);
+
+        login.SetBounds(16, 332, 240, 32);
+        login.Text = "登入 Spotify（歌詞用）";
+        login.ForeColor = Color.White;
+        login.BackColor = Face;
+        login.FlatStyle = FlatStyle.Flat;
+        login.FlatAppearance.BorderSize = 0;
+        login.TabStop = false;
+        login.Click += async delegate { await LoginAsync(); };
+        Controls.Add(login);
+
+        AddLabel(status, 12, 370, 248, 44, ContentAlignment.MiddleCenter);
         status.Text = "按箭頭或鍵盤方向鍵";
         ResumeLayout(false);
     }
@@ -199,6 +265,109 @@ class RemoteForm : Form
         }
     }
 
+    async Task OpenAppAsync(Button button, BoardApp app)
+    {
+        if (opening) return;
+        opening = true;
+        button.BackColor = Lit;
+        status.Text = "打開「" + app.Name + "」中";
+        try
+        {
+            await Task.Run(() => Board.OpenApp(app));
+            status.Text = "已打開「" + app.Name + "」";
+        }
+        catch (Exception error)
+        {
+            status.Text = error.Message;
+        }
+        finally
+        {
+            button.BackColor = Back;
+            opening = false;
+        }
+    }
+
+    void ShowApps(List<BoardApp> list)
+    {
+        var key = string.Join("\n", list.ConvertAll(app => app.Id + " " + app.Name));
+        if (opening || key == shownApps) return;
+        shownApps = key;
+        apps.SuspendLayout();
+        while (apps.Controls.Count > 0) apps.Controls[0].Dispose();
+        foreach (var app in list) apps.Controls.Add(MakeAppButton(app));
+        apps.ResumeLayout();
+    }
+
+    // 圖示在上、名稱在下，跟板子的桌面一樣。視窗開好後才加的，要自己照螢幕縮放比例算大小
+    Button MakeAppButton(BoardApp app)
+    {
+        var scale = apps.Width / (float)(AppColumns * AppWidth + 4);
+        var button = new Button();
+        button.Size = new Size((int)(AppWidth * scale), (int)(AppHeight * scale));
+        button.Margin = Padding.Empty;
+        button.Text = app.Name;
+        button.TextAlign = ContentAlignment.BottomCenter;
+        button.ImageAlign = ContentAlignment.TopCenter;
+        button.Image = LoadIcon(app.Name, (int)(AppIcon * scale));
+        button.ForeColor = Color.White;
+        button.BackColor = Back;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.FlatAppearance.MouseOverBackColor = Face;
+        button.FlatAppearance.MouseDownBackColor = Lit;
+        button.TabStop = false;
+        button.Click += async delegate { await OpenAppAsync(button, app); };
+        return button;
+    }
+
+    // 沒有圖示的新 App 回傳 null，只顯示名稱，一樣可以點
+    static Image LoadIcon(string name, int size)
+    {
+        using (var stream = typeof(RemoteForm).Assembly.GetManifestResourceStream(name + ".png"))
+        {
+            if (stream == null) return null;
+            var icon = new Bitmap(size, size);
+            using (var source = Image.FromStream(stream))
+            using (var canvas = Graphics.FromImage(icon))
+            {
+                canvas.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                canvas.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                canvas.DrawImage(source, 0, 0, size, size);
+            }
+            return icon;
+        }
+    }
+
+    async Task LoginAsync()
+    {
+        var clientId = Microsoft.VisualBasic.Interaction.InputBox(
+            "貼上 Spotify 開發者網站的 Client ID（不是 Client secret）：", "登入 Spotify", SpotifyLogin.LoadClientId()).Trim();
+        if (clientId == "") return;
+        if (!SpotifyLogin.IsClientId(clientId))
+        {
+            status.Text = "Client ID 應該是 32 個英文數字";
+            return;
+        }
+        login.Enabled = false;
+        status.Text = "請在瀏覽器按同意";
+        try
+        {
+            SpotifyLogin.SaveClientId(clientId);
+            await Task.Run(() => Board.GetBrightness());   // 板子沒接好就先講，不要讓人白登入一次
+            await Task.Run(() => Board.SaveSpotifyLogin(clientId, SpotifyLogin.GetRefreshToken(clientId)));
+            status.Text = "登入完成，打開板子上的「歌詞」";
+        }
+        catch (Exception error)
+        {
+            status.Text = error.Message;
+        }
+        finally
+        {
+            login.Enabled = true;
+            Activate();
+        }
+    }
+
     // 拖曳時數值變很快：送完一個才送下一個，中間的跳過，最後停下的一定會送
     async Task SendBrightnessAsync()
     {
@@ -234,6 +403,7 @@ class RemoteForm : Form
         var before = brightness.Value;
         try
         {
+            if (!opening) ShowApps(await Task.Run(() => Board.GetApps()));
             var current = await Task.Run(() => Board.GetBrightness());
             if (sendingBrightness || brightness.Value != before) return;   // 等的時候使用者已經在拉了
             showingBoardValue = true;
@@ -274,9 +444,15 @@ static class Program
         {
             Board.SetBrightness(percent);
         }
+        else if (command == "open" && args.Length == 2)
+        {
+            var app = Board.GetApps().Find(item => item.Name == args[1]);
+            if (app == null) throw new ArgumentException("板子上沒有「" + args[1] + "」");
+            Board.OpenApp(app);
+        }
         else
         {
-            throw new ArgumentException("用法：up、down、left、right，或 brightness 20 到 100");
+            throw new ArgumentException("用法：up、down、left、right、brightness 20 到 100，或 open App名稱");
         }
     }
 

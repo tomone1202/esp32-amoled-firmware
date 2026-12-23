@@ -128,7 +128,21 @@ idf.py -p COM3 monitor
 ```powershell
 Start-Process -Wait .\tools\remote\板子遙控.exe left              # up、down、left、right
 Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 100
+Start-Process -Wait .\tools\remote\板子遙控.exe 'open 天氣'       # 桌面上的 App 名稱
 ```
+
+App 清單由板子提供，加了新 App 會自動出現。圖示要自己補：在 `tools\remote\gen_icons.py` 的 `APPS` 加一行，再跑：
+
+```powershell
+python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/components
+.\tools\remote\build.ps1
+```
+
+**歌詞 App 要先登入 Spotify**（帳號要有 Premium）：
+
+1. 在 <https://developer.spotify.com/dashboard> 建一個 app，勾 Web API，Redirect URI 填 `http://127.0.0.1:8888/callback`。
+2. 板子接 USB，在「板子遙控」按「登入 Spotify」，貼上 Client ID。不需要 Client secret。
+3. 在瀏覽器按同意。登入憑證直接存進板子，電腦不留檔。
 
 ## 7. 要改哪個檔
 
@@ -156,7 +170,9 @@ Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 1
 | IO18 實體鍵 | 判斷在 `main\home_key.h`，動作在 `main\main.cpp` 的 `poll_home_key` |
 | 換頁淡入淡出 | `components\PixelGame\PageFade.cpp` |
 | 錶面上下滑直接送螢幕 | `components\PixelGame\SlideDirect.cpp` |
-| 從 USB 收遙控指令（滑動、亮度） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
+| 歌詞 | `components\Lyrics`：連 Spotify 與找歌詞在 `spotify_service.cpp`，解析在 `song_data.cpp`；畫面在模擬器的 `lyrics_view.c`，歌詞字的大小是 `LYRICS_SCALE` |
+| 開機的預設亮度 | `components\esp32_s3_touch_amoled_2_16\src\bsp_compat.c` 的 `bsp_display_backlight_on` |
+| 從 USB 收遙控指令（滑動、亮度、開 App、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
 
 **改了中文字，要重產字型**，不然新的字畫不出來：
@@ -171,6 +187,14 @@ $env:PYTHONIOENCODING = 'utf-8'
 python -I components\app_fonts\gen_zh_ui.py
 ```
 
+歌詞會出現介面沒有的字，所以另有一份補字字型（繁中、日文、韓文共 4057 字）。平常不用重產。要重產時，先從 Google Fonts 下載 `NotoSansTC.ttf`、`NotoSansJP.ttf`、`NotoSansKR.ttf` 放進 `C:\esp\fonts`，再跑：
+
+```powershell
+python components\app_fonts\gen_extra.py C:/esp/fonts
+```
+
+歌詞畫面可以在模擬器看，用的是自編歌詞：`.\main.exe lyrics`。
+
 錶面用的是另一份手工字型 `zh_font.h`，加新字要自己補點陣。
 
 新增遊戲或錶面的 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
@@ -181,6 +205,8 @@ python -I components\app_fonts\gen_zh_ui.py
 
 - **一次重畫整頁，滑動會失靈**：畫面更新和觸控讀取在同一條執行緒。新畫面要走 `pix_begin`／`pix_present`，只重畫有變的地方。
 - **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
+- **堆疊在 PSRAM 的執行緒不能讀寫 flash（NVS、SPIFFS）**：一碰就當機重開。要在別的執行緒讀寫。
+- **韌體快滿了**：主程式分割區 8 MB，目前用 7.76 MB，剩約 0.6 MB。
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
 - **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。
 

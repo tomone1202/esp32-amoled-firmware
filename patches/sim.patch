@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4c113de..0a20cc3 100644
+index 4c113de..1b07509 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -85,6 +85,11 @@ if(USE_FREERTOS)
+@@ -85,6 +85,14 @@ if(USE_FREERTOS)
  else()
      add_executable(main
          ${PROJECT_SOURCE_DIR}/main/src/main.c
@@ -11,11 +11,14 @@ index 4c113de..0a20cc3 100644
 +        ${PROJECT_SOURCE_DIR}/main/src/pix.c
 +        ${PROJECT_SOURCE_DIR}/main/src/game.c
 +        ${PROJECT_SOURCE_DIR}/main/src/hero.c
++        ${PROJECT_SOURCE_DIR}/main/src/lyrics.c
++        ${PROJECT_SOURCE_DIR}/main/src/lyrics_view.c
++        ${PROJECT_SOURCE_DIR}/main/src/lyrics_demo.c
          ${PROJECT_SOURCE_DIR}/main/src/mouse_cursor_icon.c
      )
  endif()
 diff --git a/lv_conf.h b/lv_conf.h
-index 29ad1b7..24802d7 100644
+index 29ad1b7..83cb271 100644
 --- a/lv_conf.h
 +++ b/lv_conf.h
 @@ -68,7 +68,7 @@
@@ -27,12 +30,24 @@ index 29ad1b7..24802d7 100644
  
      /** Size of the memory expand for `lv_malloc()` in bytes */
      #define LV_MEM_POOL_EXPAND_SIZE 0
+@@ -1092,7 +1092,7 @@
+ /* Documentation for several of the below items can be found here: https://docs.lvgl.io/master/auxiliary-modules/index.html . */
+ 
+ /** 1: Enable API to take snapshot for object */
+-#define LV_USE_SNAPSHOT 0
++#define LV_USE_SNAPSHOT 1
+ 
+ /** 1: Enable system monitor component */
+ #define LV_USE_SYSMON   1
 diff --git a/main/src/main.c b/main/src/main.c
-index 731efba..ae7949e 100644
+index 731efba..cd33553 100644
 --- a/main/src/main.c
 +++ b/main/src/main.c
-@@ -12,10 +12,10 @@
+@@ -10,12 +10,13 @@
+ #define _DEFAULT_SOURCE /* needed for usleep() */
+ #include <stdlib.h>
  #include <stdio.h>
++#include <string.h>
  #include <unistd.h>
  #include <pthread.h>
 +#include <SDL2/SDL_main.h> /* Windows: main -> SDL_main */
@@ -43,15 +58,16 @@ index 731efba..ae7949e 100644
  
  /*********************
   *      DEFINES
-@@ -43,6 +43,7 @@ static lv_display_t * hal_init(int32_t w, int32_t h);
+@@ -43,6 +44,8 @@ static lv_display_t * hal_init(int32_t w, int32_t h);
   **********************/
  
  extern void freertos_main(void);
 +extern void app_ui_init(void);
++extern bool lyrics_demo_init(const char * folder);
  
  /*********************
   *      DEFINES
-@@ -73,11 +74,11 @@ int main(int argc, char **argv)
+@@ -73,11 +76,15 @@ int main(int argc, char **argv)
    lv_init();
  
    /*Initialize the HAL (display, input devices, tick) for LVGL*/
@@ -61,7 +77,11 @@ index 731efba..ae7949e 100644
    #if LV_USE_OS == LV_OS_NONE
   
 -  lv_demo_widgets();
-+  app_ui_init();
++  if(argc > 1 && strcmp(argv[1], "lyrics") == 0) {
++    if(!lyrics_demo_init(argc > 2 ? argv[2] : NULL)) return 0;
++  } else {
++    app_ui_init();
++  }
  
    while(1) {
      /* Periodically call the lv_task handler.
