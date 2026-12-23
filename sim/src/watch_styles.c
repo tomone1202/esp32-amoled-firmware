@@ -147,6 +147,29 @@ static void draw_bolt(void)
     for(int i = 0; i < 9; i++) pix_fill(78 - i / 2, 76 + i, 2, 1, c);
 }
 
+/* 月相角度：0 新月、90 上弦、180 滿月、270 下弦。用平均週期推算，跟實際通常差不到一天 */
+static int moon_phase(const struct tm * t)
+{
+    const int64_t cycle = 2551443;          /* 29.53 天，秒 */
+    const int64_t new_moon = 947182440;     /* 2000-01-06 18:14 UTC 是新月 */
+    struct tm local = *t;
+    const int64_t age = (((int64_t)mktime(&local) - new_moon) % cycle + cycle) % cycle;
+    return (int)(age * 360 / cycle);
+}
+
+/* 北半球看到的樣子：上弦亮右邊，下弦亮左邊 */
+static void draw_moon(int cx, int cy, int phase, uint32_t light, uint32_t dark)
+{
+    for(int y = -7; y <= 7; y++) {
+        int half = 0;
+        while((half + 1) * (half + 1) + y * y <= 7 * 7 + 3) half++;
+        const int edge = half * lv_trigo_cos((int16_t)phase) / 32767;   /* 明暗交界 */
+        pix_hline(cx - half, cx + half, cy + y, dark);
+        if(phase < 180 && edge < half) pix_hline(cx + edge + (edge > 0), cx + half, cy + y, light);
+        if(phase >= 180 && edge < half) pix_hline(cx - half, cx - edge - (edge > 0), cy + y, light);
+    }
+}
+
 static void draw_scene(const struct tm * t, int tick)
 {
     const int minutes = t->tm_hour * 60 + t->tm_min;
@@ -185,8 +208,7 @@ static void draw_scene(const struct tm * t, int tick)
         pix_ellipse(sx, sy, 8, 8, 0xFFE070, 0xFFC850);
     }
     else {
-        pix_ellipse(sx, sy, 7, 7, 0xF8F0C8, 0xE8E0B8);
-        pix_ellipse(sx + 3, sy - 2, 6, 6, s->sky[2], s->sky[2]);
+        draw_moon(sx, sy, moon_phase(t), 0xF8F0C8, mix(s->sky[2], 0xF8F0C8, 12));
     }
     if(!night || sky != SKY_CLEAR) {
         const uint32_t c = covered ? mix(s->sky[2], night ? 0x505868 : 0xFFFFFF, 40)
