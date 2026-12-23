@@ -127,7 +127,8 @@ idf.py -p COM3 monitor
 
 ```powershell
 Start-Process -Wait .\tools\remote\板子遙控.exe left              # up、down、left、right
-Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 100
+Start-Process -Wait .\tools\remote\板子遙控.exe 'brightness 60'   # 20 到 100，0＝全黑
+.\tools\remote\schedule.ps1   # 登記 Windows 排程：21:00 關黑，09:00 亮回原本的亮度
 Start-Process -Wait .\tools\remote\板子遙控.exe 'open 天氣'       # 桌面上的 App 名稱
 ```
 

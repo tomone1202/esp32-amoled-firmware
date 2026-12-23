@@ -2,13 +2,15 @@
 // 用 Windows 內建的 C# 編譯器建置（見 build.ps1），所以只用 C# 5 的語法。
 //   板子遙控.exe                  開視窗
 //   板子遙控.exe left             只滑一次（up、down、left、right）
-//   板子遙控.exe brightness 60    設亮度（20 到 100）
+//   板子遙控.exe brightness 60    設亮度（20 到 100，0＝全黑）
+//   板子遙控.exe night            照現在的時間：晚上 9 點到早上 9 點全黑，其他時間亮回來（排程用，見 schedule.ps1）
 //   板子遙控.exe open 天氣        打開 App（名稱跟桌面上的一樣）
 // 帶參數時不開視窗；結束碼 0＝板子有回應，1＝失敗，原因寫到 stderr。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.IO.Ports;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -145,6 +147,60 @@ static class Board
             }
         }
         throw new TimeoutException("板子沒有回應，可能還在開機，或韌體沒有遙控功能");
+    }
+}
+
+// 晚上關螢幕、早上亮回原本的亮度。板子只管亮度，時間由電腦的排程決定
+static class Night
+{
+    const int StartHour = 21;
+    const int EndHour = 9;
+    const int DefaultBrightness = 60;   // 跟板子開機的預設亮度一樣
+    const int Tries = 10;
+    const int RetryMs = 30000;          // 電腦剛喚醒時，板子可能還在開機
+    static readonly string savedFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BoardRemote", "day-brightness.txt");
+
+    public static void Apply()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                ApplyOnce();
+                return;
+            }
+            catch (Exception)
+            {
+                if (attempt == Tries) throw;
+                Thread.Sleep(RetryMs);
+            }
+        }
+    }
+
+    static void ApplyOnce()
+    {
+        var hour = DateTime.Now.Hour;   // 每次重試都重看，等到跨過 9 點也不會弄反
+        var night = hour >= StartHour || hour < EndHour;
+        var current = Board.GetBrightness();
+        if (night && current > 0)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(savedFile));
+            File.WriteAllText(savedFile, current.ToString());
+            Board.SetBrightness(0);
+        }
+        else if (!night && current == 0)
+        {
+            Board.SetBrightness(LoadDayBrightness());
+        }
+    }
+
+    static int LoadDayBrightness()
+    {
+        int percent;
+        if (!File.Exists(savedFile) || !int.TryParse(File.ReadAllText(savedFile), out percent)
+            || percent < Board.MinBrightness || percent > Board.MaxBrightness) return DefaultBrightness;
+        return percent;
     }
 }
 
@@ -445,9 +501,13 @@ static class Program
             Board.Swipe(command[0]);
         }
         else if (command == "brightness" && args.Length == 2 && int.TryParse(args[1], out percent)
-                 && percent >= Board.MinBrightness && percent <= Board.MaxBrightness)
+                 && (percent == 0 || (percent >= Board.MinBrightness && percent <= Board.MaxBrightness)))
         {
             Board.SetBrightness(percent);
+        }
+        else if (command == "night" && args.Length == 1)
+        {
+            Night.Apply();
         }
         else if (command == "open" && args.Length == 2)
         {
@@ -457,7 +517,7 @@ static class Program
         }
         else
         {
-            throw new ArgumentException("用法：up、down、left、right、brightness 20 到 100，或 open App名稱");
+            throw new ArgumentException("用法：up、down、left、right、brightness 20 到 100（0＝全黑）、night，或 open App名稱");
         }
     }
 

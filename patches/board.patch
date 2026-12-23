@@ -94526,14 +94526,14 @@ index fa2509a..d1274ae 100644
  }
 diff --git a/examples/factory/main/remote_command.h b/examples/factory/main/remote_command.h
 new file mode 100644
-index 0000000..66bdc3a
+index 0000000..3078e17
 --- /dev/null
 +++ b/examples/factory/main/remote_command.h
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,153 @@
 +/* 電腦送來的遙控指令：解讀文字，以及算出滑動時每個時間點手指該在哪。
 + * 只有計算，不碰硬體，電腦上也能測。
 + *   u d l r     手指往上、下、左、右滑
-+ *   b60 加換行  亮度設成 60%
++ *   b60 加換行  亮度設成 60%；b0 是整個關黑，晚上的排程用
 + *   b 加換行    問現在的亮度
 + *   o3 加換行   打開編號 3 的 App
 + *   o 加換行    列出所有 App 的編號與名稱
@@ -94630,7 +94630,8 @@ index 0000000..66bdc3a
 +            if (!brightness) {
 +                return REMOTE_OPEN_APP;
 +            }
-+            const bool valid = parser->value >= REMOTE_BRIGHTNESS_MIN && parser->value <= REMOTE_BRIGHTNESS_MAX;
++            const bool valid = parser->value == 0
++                || (parser->value >= REMOTE_BRIGHTNESS_MIN && parser->value <= REMOTE_BRIGHTNESS_MAX);
 +            return valid ? REMOTE_SET_BRIGHTNESS : REMOTE_NONE;
 +        }
 +    }
