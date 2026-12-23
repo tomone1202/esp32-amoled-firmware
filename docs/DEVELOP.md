@@ -146,6 +146,24 @@ python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/c
 2. 板子接 USB，在「板子遙控」按「登入 Spotify」，貼上 Client ID。不需要 Client secret。
 3. 在瀏覽器按同意。登入憑證直接存進板子，電腦不留檔。
 
+**iPhone 通知要先配對一次**：
+
+1. iPhone 的「設定 > 藍牙」，點 `Red-ESP32`。
+2. 輸入板子畫面上的六位數。
+3. 問要不要分享系統通知時按允許。沒問就點旁邊的 ⓘ，打開「分享系統通知」。
+
+之後靠近會自動連線。一次只接一支手機。如果板子的 NVS 被清掉，要先在 iPhone 按「忘記此裝置設定」再重新配對。
+
+**測試**都在電腦上跑，韌體裡不放測試用的指令：
+
+```powershell
+.\tests\run_pc.ps1 -Source C:\esp\sim\lvgl-sim\main\src   # 假日與通知封包的解讀，不用板子
+.\tests\board.ps1                    # 重開板子，看有沒有正常開機
+.\tests\board.ps1 pages,calendar     # 只加這次改到的部分；另外有 apps（約一分半鐘）
+```
+
+板子測試看不到畫面，排版要在模擬器或板子上自己看。
+
 ## 7. 要改哪個檔
 
 遊戲與錶面在 `C:\esp\sim\lvgl-sim\main\src`，板子直接編這一份，不用複製。
@@ -174,6 +192,7 @@ python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/c
 | 錶面上下滑直接送螢幕 | `components\PixelGame\SlideDirect.cpp` |
 | 歌詞 | `components\Lyrics`：連 Spotify 與找歌詞在 `spotify_service.cpp`，解析在 `song_data.cpp`；畫面在模擬器的 `lyrics_view.c`，歌詞字的大小是 `LYRICS_SCALE` |
 | 月曆 | 抓假日在 `components\PixelGame\holiday_service.cpp`；解析在模擬器的 `holidays.c`，畫面在 `calendar_view.c` |
+| iPhone 通知 | 藍牙在 `components\PhoneNotify\phone_notify.cpp`（裝置名稱是 `phone_notify.hpp` 的 `BOARD_NAME`），排進畫面在 `notify_popup.cpp`；封包解讀在模擬器的 `ancs.c`，卡片的顏色、行數、幾秒關掉在 `notify_view.c` |
 | 開機的預設亮度 | `components\esp32_s3_touch_amoled_2_16\src\bsp_compat.c` 的 `bsp_display_backlight_on` |
 | 從 USB 收遙控指令（滑動、亮度、開 App、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
@@ -200,6 +219,8 @@ python components\app_fonts\gen_extra.py C:/esp/fonts
 
 月曆也可以：先下載 <https://cdn.jsdelivr.net/gh/ruyut/TaiwanCalendar/data/2027.json>，再跑 `.\main.exe calendar 2027.json`。假日名稱是從網路抓的，出現新的字要加進 `gen_zh_ui.py` 的 `CALENDAR` 再重產字型。
 
+通知卡片：`.\main.exe notify`，每關掉一則就跳下一則。
+
 錶面用的是另一份手工字型 `zh_font.h`，加新字要自己補點陣。
 
 新增遊戲或錶面的 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
@@ -210,8 +231,10 @@ python components\app_fonts\gen_extra.py C:/esp/fonts
 
 - **一次重畫整頁，滑動會失靈**：畫面更新和觸控讀取在同一條執行緒。新畫面要走 `pix_begin`／`pix_present`，只重畫有變的地方。
 - **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
+- **內部記憶體很緊，而且不能擴充**：開藍牙前剩約 98 KB，開藍牙後剩約 60 KB，開機途中最低約 34 KB。小智 AI 聊天要約 63 KB，所以藍牙開著時它開不起來（日誌 `Failed to create AFE processing task`）。使用者不用它，決定不處理。
+- **要蓋過狀態列，得畫在 `lv_layer_sys()`**：狀態列在這一層，畫在 `lv_layer_top()` 會被它擋住。
 - **堆疊在 PSRAM 的執行緒不能讀寫 flash（NVS、SPIFFS）**：一碰就當機重開。要在別的執行緒讀寫。
-- **韌體空間**：主程式分割區是 8,388,608 位元組，目前用約 6.71 MB，剩約 1.68 MB。素材分割區 6 MB，用約 3.8 MB，幾乎都是中文字型。看哪裡占空間：`python -m esp_idf_size --files build\amoled_216_factory.map`（要在 ESP-IDF 的環境裡跑）。
+- **韌體空間**：主程式分割區是 8,388,608 位元組，目前用約 6.87 MB，剩約 1.52 MB。素材分割區 6 MB，用約 3.8 MB，幾乎都是中文字型。看哪裡占空間：`python -m esp_idf_size --files build\amoled_216_factory.map`（要在 ESP-IDF 的環境裡跑）。
 - **英文字型只開有用到的大小**：34 到 42 已關掉（`sdkconfig.defaults`）。程式要用到時再打開，不然會編不過。
 - **改 `sdkconfig.defaults` 不會影響已經存在的 `sdkconfig`**：兩邊都要改，或刪掉 `sdkconfig` 重新產生。
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。

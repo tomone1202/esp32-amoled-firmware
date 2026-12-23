@@ -46,7 +46,9 @@ const lv_font_t * demo_load_font(int size)
 
 void demo_save_shot(const char * folder, const char * name)
 {
-    lv_draw_buf_t * shot = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_XRGB8888);
+    lv_obj_t * overlay = lv_layer_sys();   /* 截圖一次只能拍一層，有彈出卡片就拍卡片那層 */
+    lv_obj_t * layer = lv_obj_get_child_count(overlay) > 0 ? overlay : lv_screen_active();
+    lv_draw_buf_t * shot = lv_snapshot_take(layer, LV_COLOR_FORMAT_XRGB8888);
     if(shot == NULL) {
         printf("%s: snapshot failed\n", name);
         return;

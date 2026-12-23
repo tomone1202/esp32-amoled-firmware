@@ -6560,6 +6560,869 @@ index 1712685..0000000
 - * @return false when there is no .lrc file for the track in UTF-8 or GBK
 - */
 -bool music_lyrics_load(const std::string &audio_path, std::vector<LyricLine> &lines);
+diff --git a/examples/factory/components/PhoneNotify/CMakeLists.txt b/examples/factory/components/PhoneNotify/CMakeLists.txt
+new file mode 100644
+index 0000000..d15f21b
+--- /dev/null
++++ b/examples/factory/components/PhoneNotify/CMakeLists.txt
+@@ -0,0 +1,12 @@
++# 封包解讀與卡片畫面只有一份，放在模擬器專案，跟月曆、歌詞一樣直接編那一份。
++set(SIM_SRC "${CMAKE_CURRENT_LIST_DIR}/../../../../../sim/lvgl-sim/main/src")
++
++idf_component_register(
++    SRCS "phone_notify.cpp" "notify_popup.cpp"
++         "${SIM_SRC}/ancs.c" "${SIM_SRC}/notify_view.c" "${SIM_SRC}/scaled_font.c"
++    INCLUDE_DIRS "."
++    PRIV_INCLUDE_DIRS "${SIM_SRC}"
++    PRIV_REQUIRES app_fonts bt espressif__esp_lvgl_adapter lvgl__lvgl
++)
++
++target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers -Wno-misleading-indentation)
+diff --git a/examples/factory/components/PhoneNotify/notify_popup.cpp b/examples/factory/components/PhoneNotify/notify_popup.cpp
+new file mode 100644
+index 0000000..28e1a6e
+--- /dev/null
++++ b/examples/factory/components/PhoneNotify/notify_popup.cpp
+@@ -0,0 +1,175 @@
++#include "notify_popup.hpp"
++
++#include <cinttypes>
++#include <cstdio>
++#include <cstring>
++
++#include "app_fonts.h"
++#include "esp_heap_caps.h"
++#include "esp_log.h"
++#include "esp_lv_adapter.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/queue.h"
++#include "freertos/task.h"
++#include "notify_view.h"
++#include "scaled_font.h"
++
++namespace phone_notify::popup {
++
++namespace {
++
++constexpr char TAG[] = "phone_popup";
++constexpr uint32_t LOAD_STACK = 4096;
++constexpr UBaseType_t QUEUE_LENGTH = 16;
++
++enum class Kind : uint8_t { MESSAGE, CALL, PASSKEY };
++enum class Action : uint8_t { SHOW, HIDE_MESSAGE, HIDE_PASSKEY, HIDE_STAYING };
++
++struct Command {
++    Action action;
++    Kind kind;
++    uint32_t uid;
++    char app[ANCS_APP_NAME_MAX + 1];
++    char title[ANCS_TITLE_MAX + 1];
++    char message[ANCS_MESSAGE_MAX + 1];
++};
++
++// lv_async_call 不保證先叫的先做，所以順序由這條佇列管，它只負責叫醒
++QueueHandle_t s_queue;
++
++// 正在顯示的那張，只在 LVGL 執行緒用；有沒有顯示看 notify_view_visible()
++Kind s_kind;
++uint32_t s_uid;
++
++void load_font_task(void *)
++{
++    app_fonts_acquire();   // 一直留著，不釋放
++    app_font_text_30();
++    vTaskDelete(nullptr);
++}
++
++void show(const Command &command)
++{
++    static scaled_font_t scaled;
++    if (notify_view_visible() && s_kind == Kind::CALL && command.kind == Kind::MESSAGE) {
++        return;   // 電話還在響，不讓訊息蓋掉
++    }
++    const lv_font_t *font = app_font_text_30();
++    const notify_content_t content = {command.app, command.title, command.message, command.kind != Kind::MESSAGE};
++    notify_view_hide();   // 舊卡片還指著 scaled，先刪掉再重設
++    notify_view_show(&content, font, scaled_font_init(&scaled, font));
++    s_kind = command.kind;
++    s_uid = command.uid;
++}
++
++bool should_hide(const Command &command)
++{
++    switch (command.action) {
++    case Action::HIDE_MESSAGE:
++        return s_kind != Kind::PASSKEY && s_uid == command.uid;
++    case Action::HIDE_PASSKEY:
++        return s_kind == Kind::PASSKEY;
++    case Action::HIDE_STAYING:
++        return s_kind != Kind::MESSAGE;
++    default:
++        return false;
++    }
++}
++
++void run_commands(void *)
++{
++    Command *command = nullptr;
++    while (xQueueReceive(s_queue, &command, 0) == pdTRUE) {
++        if (command->action == Action::SHOW) {
++            show(*command);
++        } else if (notify_view_visible() && should_hide(*command)) {
++            notify_view_hide();
++        }
++        heap_caps_free(command);
++    }
++}
++
++Command *create(Action action, Kind kind = Kind::MESSAGE, uint32_t uid = 0)
++{
++    auto *command = static_cast<Command *>(heap_caps_calloc(1, sizeof(Command), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++    if (command == nullptr) {
++        ESP_LOGW(TAG, "No memory for popup");
++        return nullptr;
++    }
++    command->action = action;
++    command->kind = kind;
++    command->uid = uid;
++    return command;
++}
++
++void post(Command *command)
++{
++    if (command == nullptr) {
++        return;
++    }
++    if (xQueueSend(s_queue, &command, 0) != pdTRUE) {
++        ESP_LOGW(TAG, "Popup queue full");
++        heap_caps_free(command);
++    }
++    // 就算這次叫不醒，指令還在佇列裡，下一次會一起做
++    if (esp_lv_adapter_lock(-1) != ESP_OK) {
++        ESP_LOGW(TAG, "Lock LVGL failed");
++        return;
++    }
++    if (lv_async_call(run_commands, nullptr) != LV_RESULT_OK) {
++        ESP_LOGW(TAG, "Wake LVGL failed");
++    }
++    esp_lv_adapter_unlock();
++}
++
++} // namespace
++
++esp_err_t prepare()
++{
++    s_queue = xQueueCreate(QUEUE_LENGTH, sizeof(Command *));
++    if (s_queue == nullptr) {
++        return ESP_ERR_NO_MEM;
++    }
++    // 讀 flash 的執行緒，堆疊要放內部記憶體；讀完就結束
++    return xTaskCreate(load_font_task, "notify_font", LOAD_STACK, nullptr, 1, nullptr) == pdPASS ? ESP_OK
++                                                                                                 : ESP_ERR_NO_MEM;
++}
++
++void show_message(const char *app, const ancs_notification_t &message, bool call)
++{
++    Command *command = create(Action::SHOW, call ? Kind::CALL : Kind::MESSAGE, message.uid);
++    if (command != nullptr) {
++        strlcpy(command->app, app, sizeof(command->app));
++        strlcpy(command->title, message.title, sizeof(command->title));
++        strlcpy(command->message, message.message, sizeof(command->message));
++    }
++    post(command);
++}
++
++void show_passkey(uint32_t passkey)
++{
++    Command *command = create(Action::SHOW, Kind::PASSKEY);
++    if (command != nullptr) {
++        strlcpy(command->app, "藍牙配對", sizeof(command->app));
++        snprintf(command->title, sizeof(command->title), "%06" PRIu32, passkey);
++        strlcpy(command->message, "在手機輸入這組號碼", sizeof(command->message));
++    }
++    post(command);
++}
++
++void hide_message(uint32_t uid)
++{
++    post(create(Action::HIDE_MESSAGE, Kind::MESSAGE, uid));
++}
++
++void hide_passkey()
++{
++    post(create(Action::HIDE_PASSKEY));
++}
++
++void hide_staying()
++{
++    post(create(Action::HIDE_STAYING));
++}
++
++} // namespace phone_notify::popup
+diff --git a/examples/factory/components/PhoneNotify/notify_popup.hpp b/examples/factory/components/PhoneNotify/notify_popup.hpp
+new file mode 100644
+index 0000000..2155a36
+--- /dev/null
++++ b/examples/factory/components/PhoneNotify/notify_popup.hpp
+@@ -0,0 +1,24 @@
++#pragma once
++
++#include <cstdint>
++
++#include "ancs.h"
++#include "esp_err.h"
++
++// 把通知交給 LVGL 執行緒顯示。每個函式都可以在任何執行緒呼叫。
++namespace phone_notify::popup {
++
++/** 在背景先載好大字型，之後跳通知才不會卡住畫面。 */
++esp_err_t prepare();
++
++/** call：來電，不會自己關，也不會被一般訊息蓋掉。 */
++void show_message(const char *app, const ancs_notification_t &message, bool call);
++void show_passkey(uint32_t passkey);
++
++/** 手機上那則通知不見了（看過了、電話接了）：正在顯示的就是它才收起來。 */
++void hide_message(uint32_t uid);
++void hide_passkey();
++/** 斷線了：配對碼和來電不會再有更新，收起來。 */
++void hide_staying();
++
++} // namespace phone_notify::popup
+diff --git a/examples/factory/components/PhoneNotify/phone_notify.cpp b/examples/factory/components/PhoneNotify/phone_notify.cpp
+new file mode 100644
+index 0000000..466c03a
+--- /dev/null
++++ b/examples/factory/components/PhoneNotify/phone_notify.cpp
+@@ -0,0 +1,607 @@
++#include "phone_notify.hpp"
++
++#include <cstring>
++
++#include "ancs.h"
++#include "esp_check.h"
++#include "esp_log.h"
++#include "esp_random.h"
++#include "host/ble_hs.h"
++#include "host/util/util.h"
++#include "nimble/nimble_port.h"
++#include "nimble/nimble_port_freertos.h"
++#include "notify_popup.hpp"
++#include "services/gap/ble_svc_gap.h"
++
++extern "C" void ble_store_config_init(void);
++
++namespace phone_notify {
++
++namespace {
++
++constexpr char TAG[] = "phone_notify";
++
++// Apple 公開的通知服務編號，低位元組在前
++constexpr ble_uuid128_t SERVICE = BLE_UUID128_INIT(
++    0xD0, 0x00, 0x2D, 0x12, 0x1E, 0x4B, 0x0F, 0xA4, 0x99, 0x4E, 0xCE, 0xB5, 0x31, 0xF4, 0x05, 0x79);
++constexpr ble_uuid128_t NOTIFICATION_SOURCE = BLE_UUID128_INIT(
++    0xBD, 0x1D, 0xA2, 0x99, 0xE6, 0x25, 0x58, 0x8C, 0xD9, 0x42, 0x01, 0x63, 0x0D, 0x12, 0xBF, 0x9F);
++constexpr ble_uuid128_t CONTROL_POINT = BLE_UUID128_INIT(
++    0xD9, 0xD9, 0xAA, 0xFD, 0xBD, 0x9B, 0x21, 0x98, 0xA8, 0x49, 0xE1, 0x45, 0xF3, 0xD8, 0xD1, 0x69);
++constexpr ble_uuid128_t DATA_SOURCE = BLE_UUID128_INIT(
++    0xFB, 0x7B, 0x7C, 0xCE, 0x6A, 0xB3, 0x44, 0xBE, 0xB5, 0x4B, 0xD6, 0x24, 0xE9, 0xC6, 0xEA, 0x22);
++constexpr uint16_t CLIENT_CONFIG = 0x2902;   // 寫 1 進去，手機才會主動送資料過來
++
++constexpr uint16_t ADVERTISE_INTERVAL = 338;    // 211.25 ms，Apple 建議值之一；太密會搶 Wi-Fi 的天線時間
++constexpr uint32_t ADVERTISE_RETRY_MS = 1000;
++constexpr uint32_t DISCOVER_RETRY_MS = 5000;
++constexpr uint32_t RESPONSE_TIMEOUT_MS = 3000;
++constexpr size_t WAITING_MAX = 8;
++constexpr size_t NAME_CACHE_SIZE = 8;
++
++struct WaitingItem {
++    uint32_t uid;
++    bool call;
++};
++
++struct AppName {
++    char id[ANCS_APP_ID_MAX + 1];
++    char name[ANCS_APP_NAME_MAX + 1];
++};
++
++enum class Asking : uint8_t { NOTHING, NOTIFICATION, APP_NAME };
++
++// 這裡全部只在 NimBLE 的執行緒用，不用上鎖
++struct Session {
++    uint16_t connection = BLE_HS_CONN_HANDLE_NONE;
++    uint16_t service_start = 0;
++    uint16_t service_end = 0;
++    uint16_t notification_source = 0;
++    uint16_t control_point = 0;
++    uint16_t data_source = 0;
++    uint16_t client_config = 0;
++    bool data_subscribed = false;
++    bool secured = false;              // 已加密而且配對過，開始找通知服務了
++
++    WaitingItem waiting[WAITING_MAX] = {};
++    size_t waiting_count = 0;
++    Asking asking = Asking::NOTHING;   // 一次只問手機一件事，回應才不會混在一起
++    WaitingItem current = {};
++    bool current_removed = false;      // 還在問內容，手機就說這則不見了
++    uint32_t request_number = 0;       // 分辨遲來的錯誤是哪一次要求的
++    ancs_notification_t notification = {};
++    uint8_t response[ANCS_RESPONSE_MAX] = {};
++    size_t response_length = 0;
++};
++
++Session s_session;
++AppName s_names[NAME_CACHE_SIZE];
++size_t s_next_name;
++uint8_t s_address_type;
++ble_npl_callout s_advertise_retry;
++ble_npl_callout s_discover_retry;
++ble_npl_callout s_response_timeout;
++
++void ask_next();
++void advertise();
++void find_client_config(uint16_t value_handle);
++
++void reset_session(uint16_t connection)
++{
++    static const Session EMPTY;   // 有 1 KB 多，不在這個執行緒的堆疊上建暫存
++    s_session = EMPTY;
++    s_session.connection = connection;
++}
++
++void retry_discovery_later(const char *step, int reason)
++{
++    if (s_session.connection == BLE_HS_CONN_HANDLE_NONE) {
++        return;
++    }
++    ESP_LOGW(TAG, "%s failed (%d), retry", step, reason);
++    ble_npl_callout_reset(&s_discover_retry, ble_npl_time_ms_to_ticks32(DISCOVER_RETRY_MS));
++}
++
++// ---- 向手機問通知內容 ----
++
++const char *cached_name(const char *app_id)
++{
++    for (const AppName &entry : s_names) {
++        if (entry.name[0] != '\0' && strcmp(entry.id, app_id) == 0) {
++            return entry.name;
++        }
++    }
++    return nullptr;
++}
++
++void stop_asking()
++{
++    ble_npl_callout_stop(&s_response_timeout);
++    s_session.asking = Asking::NOTHING;
++    s_session.response_length = 0;
++}
++
++void show_current(const char *app_name)
++{
++    if (!s_session.current_removed) {
++        popup::show_message(app_name, s_session.notification, s_session.current.call);
++    }
++}
++
++/** 目前這則問不到了：內容已經有就照樣顯示，只是沒有 App 名稱。 */
++void give_up_current()
++{
++    const bool has_content = s_session.asking == Asking::APP_NAME;
++    stop_asking();
++    if (has_content) {
++        show_current("");
++    }
++    ask_next();
++}
++
++int on_request_written(uint16_t connection, const ble_gatt_error *error, ble_gatt_attr *, void *argument)
++{
++    const bool latest = reinterpret_cast<uintptr_t>(argument) == s_session.request_number;
++    if (error->status != 0 && connection == s_session.connection && latest && s_session.asking != Asking::NOTHING) {
++        ESP_LOGW(TAG, "Request refused (%d)", error->status);   // 通知剛好被清掉時會這樣
++        give_up_current();
++    }
++    return 0;
++}
++
++bool send_request(Asking asking, const uint8_t *request, size_t length)
++{
++    s_session.asking = asking;
++    s_session.response_length = 0;
++    ++s_session.request_number;
++    const int result = ble_gattc_write_flat(s_session.connection, s_session.control_point, request,
++                                            static_cast<uint16_t>(length), on_request_written,
++                                            reinterpret_cast<void *>(static_cast<uintptr_t>(s_session.request_number)));
++    if (result != 0) {
++        ESP_LOGW(TAG, "Send request failed (%d)", result);
++        return false;
++    }
++    ble_npl_callout_reset(&s_response_timeout, ble_npl_time_ms_to_ticks32(RESPONSE_TIMEOUT_MS));
++    return true;
++}
++
++void ask_next()
++{
++    while (s_session.asking == Asking::NOTHING && s_session.waiting_count > 0) {
++        s_session.current = s_session.waiting[0];
++        s_session.current_removed = false;
++        --s_session.waiting_count;
++        memmove(s_session.waiting, s_session.waiting + 1, s_session.waiting_count * sizeof(WaitingItem));
++        uint8_t request[ANCS_REQUEST_MAX];
++        if (!send_request(Asking::NOTIFICATION, request, ancs_request_notification(request, s_session.current.uid))) {
++            stop_asking();
++        }
++    }
++}
++
++void on_notification_content()
++{
++    stop_asking();
++    const char *name = cached_name(s_session.notification.app_id);
++    if (name != nullptr) {
++        show_current(name);
++        return;
++    }
++    uint8_t request[ANCS_REQUEST_MAX];
++    const size_t length = ancs_request_app_name(request, s_session.notification.app_id);
++    if (length == 0 || !send_request(Asking::APP_NAME, request, length)) {
++        stop_asking();
++        show_current("");
++    }
++}
++
++void on_app_name(const char *name)
++{
++    stop_asking();
++    AppName &entry = s_names[s_next_name];
++    s_next_name = (s_next_name + 1) % NAME_CACHE_SIZE;
++    strlcpy(entry.id, s_session.notification.app_id, sizeof(entry.id));
++    strlcpy(entry.name, name, sizeof(entry.name));
++    show_current(name);
++}
++
++void receive_response(const os_mbuf *packet)
++{
++    if (s_session.asking == Asking::NOTHING) {
++        return;   // 逾時之後才到的
++    }
++    uint16_t added = 0;
++    const size_t room = sizeof(s_session.response) - s_session.response_length;
++    if (ble_hs_mbuf_to_flat(packet, s_session.response + s_session.response_length, static_cast<uint16_t>(room),
++                            &added) != 0) {
++        s_session.response_length = 0;
++        return;
++    }
++    s_session.response_length += added;
++
++    char name[ANCS_APP_NAME_MAX + 1];
++    const bool content = s_session.asking == Asking::NOTIFICATION;
++    const ancs_result_t result =
++        content ? ancs_parse_notification(&s_session.notification, s_session.response, s_session.response_length)
++                : ancs_parse_app_name(name, s_session.notification.app_id, s_session.response,
++                                      s_session.response_length);
++    if (result == ANCS_MORE) {
++        return;
++    }
++    if (result == ANCS_INVALID || (content && s_session.notification.uid != s_session.current.uid)) {
++        // 多半是上一則逾時後才到的回應：丟掉，繼續等這一則；真的等不到，逾時會收尾
++        s_session.response_length = 0;
++        return;
++    }
++    if (content) {
++        on_notification_content();
++    } else {
++        on_app_name(name);
++    }
++    ask_next();
++}
++
++void forget_waiting(uint32_t uid)
++{
++    size_t kept = 0;
++    for (size_t i = 0; i < s_session.waiting_count; ++i) {
++        if (s_session.waiting[i].uid != uid) {
++            s_session.waiting[kept++] = s_session.waiting[i];
++        }
++    }
++    s_session.waiting_count = kept;
++}
++
++void receive_event(const os_mbuf *packet)
++{
++    uint8_t data[16];
++    uint16_t length = 0;
++    ancs_event_t event;
++    if (ble_hs_mbuf_to_flat(packet, data, sizeof(data), &length) != 0 || !ancs_parse_event(&event, data, length)) {
++        return;
++    }
++    if (event.event == ANCS_REMOVED) {
++        forget_waiting(event.uid);
++        if (s_session.asking != Asking::NOTHING && s_session.current.uid == event.uid) {
++            s_session.current_removed = true;
++        }
++        popup::hide_message(event.uid);
++        return;
++    }
++    if (event.event != ANCS_ADDED || (event.flags & ANCS_FLAG_PRE_EXISTING) != 0) {
++        return;
++    }
++    if (s_session.waiting_count == WAITING_MAX) {   // 一次湧進太多：丟最舊的
++        forget_waiting(s_session.waiting[0].uid);
++    }
++    s_session.waiting[s_session.waiting_count++] = {event.uid, event.category == ANCS_CATEGORY_INCOMING_CALL};
++    ask_next();
++}
++
++// ---- 找到手機的通知服務並訂閱：先訂內容，再訂事件，事件一來才問得到內容 ----
++
++int on_subscribed(uint16_t connection, const ble_gatt_error *error, ble_gatt_attr *, void *)
++{
++    if (connection != s_session.connection) {
++        return 0;
++    }
++    if (error->status != 0) {
++        retry_discovery_later("Subscribe", error->status);
++    } else if (!s_session.data_subscribed) {
++        s_session.data_subscribed = true;
++        find_client_config(s_session.notification_source);
++    } else {
++        ESP_LOGI(TAG, "ready");
++    }
++    return 0;
++}
++
++int on_descriptor(uint16_t connection, const ble_gatt_error *error, uint16_t, const ble_gatt_dsc *descriptor, void *)
++{
++    if (connection != s_session.connection) {
++        return 0;
++    }
++    if (error->status == 0) {
++        // 會一路列到服務結尾，第一個才是這個特徵的
++        if (s_session.client_config == 0 && ble_uuid_u16(&descriptor->uuid.u) == CLIENT_CONFIG) {
++            s_session.client_config = descriptor->handle;
++        }
++        return 0;
++    }
++    int result = error->status;
++    if (result == BLE_HS_EDONE && s_session.client_config != 0) {
++        const uint8_t enable[] = {1, 0};
++        result = ble_gattc_write_flat(connection, s_session.client_config, enable, sizeof(enable), on_subscribed,
++                                      nullptr);
++    }
++    if (result != 0) {
++        retry_discovery_later("Find descriptor", result);
++    }
++    return 0;
++}
++
++void find_client_config(uint16_t value_handle)
++{
++    s_session.client_config = 0;
++    const int result = ble_gattc_disc_all_dscs(s_session.connection, value_handle, s_session.service_end,
++                                               on_descriptor, nullptr);
++    if (result != 0) {
++        retry_discovery_later("Find descriptor", result);
++    }
++}
++
++int on_characteristic(uint16_t connection, const ble_gatt_error *error, const ble_gatt_chr *characteristic, void *)
++{
++    if (connection != s_session.connection) {
++        return 0;
++    }
++    if (error->status == 0) {
++        const ble_uuid_t *uuid = &characteristic->uuid.u;
++        if (ble_uuid_cmp(uuid, &NOTIFICATION_SOURCE.u) == 0) {
++            s_session.notification_source = characteristic->val_handle;
++        } else if (ble_uuid_cmp(uuid, &CONTROL_POINT.u) == 0) {
++            s_session.control_point = characteristic->val_handle;
++        } else if (ble_uuid_cmp(uuid, &DATA_SOURCE.u) == 0) {
++            s_session.data_source = characteristic->val_handle;
++        }
++        return 0;
++    }
++    const bool complete = s_session.notification_source != 0 && s_session.control_point != 0 &&
++                          s_session.data_source != 0;
++    if (error->status == BLE_HS_EDONE && complete) {
++        find_client_config(s_session.data_source);
++    } else {
++        retry_discovery_later("Find characteristic", error->status);
++    }
++    return 0;
++}
++
++int on_service(uint16_t connection, const ble_gatt_error *error, const ble_gatt_svc *service, void *)
++{
++    if (connection != s_session.connection) {
++        return 0;
++    }
++    if (error->status == 0) {
++        s_session.service_start = service->start_handle;
++        s_session.service_end = service->end_handle;
++        return 0;
++    }
++    int result = error->status;
++    if (result == BLE_HS_EDONE && s_session.service_end != 0) {
++        result = ble_gattc_disc_all_chrs(connection, s_session.service_start, s_session.service_end,
++                                         on_characteristic, nullptr);
++    }
++    if (result != 0) {
++        retry_discovery_later("Find service", result);   // iPhone 剛開機或還沒允許分享通知時會找不到
++    }
++    return 0;
++}
++
++void discover()
++{
++    if (s_session.connection == BLE_HS_CONN_HANDLE_NONE) {
++        return;
++    }
++    const uint16_t connection = s_session.connection;
++    stop_asking();
++    reset_session(connection);
++    s_session.secured = true;
++    const int result = ble_gattc_disc_svc_by_uuid(connection, &SERVICE.u, on_service, nullptr);
++    if (result != 0) {
++        retry_discovery_later("Find service", result);
++    }
++}
++
++// ---- 連線與配對 ----
++
++/** 沒有輸入過配對碼的連線不收，免得旁邊的人冒充手機送假通知。 */
++bool is_trusted(uint16_t connection)
++{
++    ble_gap_conn_desc description;
++    return ble_gap_conn_find(connection, &description) == 0 && description.sec_state.encrypted &&
++           description.sec_state.authenticated;
++}
++
++void on_trusted()
++{
++    if (!s_session.secured) {   // 同一條連線可能通知好幾次，只找一次服務
++        ESP_LOGI(TAG, "paired");
++        discover();
++    }
++}
++
++void on_connected(uint16_t connection)
++{
++    ESP_LOGI(TAG, "connected");
++    reset_session(connection);
++    if (is_trusted(connection)) {   // 配對過的手機常常自己先加密好了
++        on_trusted();
++        return;
++    }
++    const int result = ble_gap_security_initiate(connection);
++    if (result != 0 && result != BLE_HS_EALREADY) {   // EALREADY：手機正在加密，等結果就好
++        ESP_LOGW(TAG, "Start security failed (%d)", result);
++        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
++    }
++}
++
++void on_disconnected(int reason)
++{
++    ESP_LOGI(TAG, "disconnected (%d)", reason);
++    ble_npl_callout_stop(&s_discover_retry);
++    stop_asking();
++    reset_session(BLE_HS_CONN_HANDLE_NONE);
++    popup::hide_staying();
++    advertise();
++}
++
++void on_encryption(uint16_t connection, int status)
++{
++    popup::hide_passkey();
++    if (!is_trusted(connection)) {   // 看實際狀態，不看 status：已經加密好的連線也可能收到逾時
++        ESP_LOGW(TAG, "Pairing failed (%d)", status);
++        ble_gap_terminate(connection, BLE_ERR_REM_USER_CONN_TERM);
++        return;
++    }
++    on_trusted();
++}
++
++void show_new_passkey(uint16_t connection, uint8_t action)
++{
++    if (action != BLE_SM_IOACT_DISP) {
++        ESP_LOGW(TAG, "Unexpected pairing method %u", action);
++        return;
++    }
++    ble_sm_io answer = {};
++    answer.action = BLE_SM_IOACT_DISP;
++    answer.passkey = esp_random() % 1000000;
++    const int result = ble_sm_inject_io(connection, &answer);
++    if (result != 0) {
++        ESP_LOGW(TAG, "Set passkey failed (%d)", result);
++        return;
++    }
++    popup::show_passkey(answer.passkey);
++}
++
++int on_gap_event(ble_gap_event *event, void *)
++{
++    switch (event->type) {
++    case BLE_GAP_EVENT_CONNECT:
++        if (event->connect.status == 0) {
++            on_connected(event->connect.conn_handle);
++        } else {
++            advertise();
++        }
++        break;
++    case BLE_GAP_EVENT_DISCONNECT:
++        on_disconnected(event->disconnect.reason);
++        break;
++    case BLE_GAP_EVENT_ADV_COMPLETE:
++        advertise();
++        break;
++    case BLE_GAP_EVENT_ENC_CHANGE:
++        on_encryption(event->enc_change.conn_handle, event->enc_change.status);
++        break;
++    case BLE_GAP_EVENT_PASSKEY_ACTION:
++        show_new_passkey(event->passkey.conn_handle, event->passkey.params.action);
++        break;
++    case BLE_GAP_EVENT_REPEAT_PAIRING: {
++        // 手機那邊按了「忘記此裝置」再配對：丟掉舊的，重新輸入配對碼
++        ble_gap_conn_desc description;
++        if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &description) != 0) {
++            return BLE_GAP_REPEAT_PAIRING_IGNORE;
++        }
++        ble_store_util_delete_peer(&description.peer_id_addr);
++        return BLE_GAP_REPEAT_PAIRING_RETRY;
++    }
++    case BLE_GAP_EVENT_NOTIFY_RX:
++        if (event->notify_rx.om == nullptr || event->notify_rx.attr_handle == 0) {
++            break;
++        }
++        if (event->notify_rx.attr_handle == s_session.notification_source) {
++            receive_event(event->notify_rx.om);
++        } else if (event->notify_rx.attr_handle == s_session.data_source) {
++            receive_response(event->notify_rx.om);
++        }
++        break;
++    default:
++        break;
++    }
++    return 0;
++}
++
++void advertise()
++{
++    if (s_session.connection != BLE_HS_CONN_HANDLE_NONE) {
++        return;
++    }
++    // iPhone 的藍牙設定頁只列出「想要通知服務」的裝置，所以要帶這個編號；名字放不下，放在掃描回應
++    ble_hs_adv_fields fields = {};
++    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
++    fields.sol_uuids128 = &SERVICE;
++    fields.sol_num_uuids128 = 1;
++    ble_hs_adv_fields reply = {};
++    reply.name = reinterpret_cast<const uint8_t *>(BOARD_NAME);
++    reply.name_len = sizeof(BOARD_NAME) - 1;
++    reply.name_is_complete = 1;
++
++    ble_gap_adv_params params = {};
++    params.conn_mode = BLE_GAP_CONN_MODE_UND;
++    params.disc_mode = BLE_GAP_DISC_MODE_GEN;
++    params.itvl_min = ADVERTISE_INTERVAL;
++    params.itvl_max = ADVERTISE_INTERVAL;
++
++    int result = ble_gap_adv_set_fields(&fields);
++    if (result == 0) {
++        result = ble_gap_adv_rsp_set_fields(&reply);
++    }
++    if (result == 0) {
++        result = ble_gap_adv_start(s_address_type, nullptr, BLE_HS_FOREVER, &params, on_gap_event, nullptr);
++    }
++    if (result != 0 && result != BLE_HS_EALREADY) {
++        // 例如上一條連線還沒清乾淨。沒有廣播手機就連不回來，一定要再試
++        ESP_LOGW(TAG, "Advertise failed (%d), retry", result);
++        ble_npl_callout_reset(&s_advertise_retry, ble_npl_time_ms_to_ticks32(ADVERTISE_RETRY_MS));
++    }
++}
++
++void on_sync()
++{
++    int result = ble_hs_util_ensure_addr(0);
++    if (result == 0) {
++        result = ble_hs_id_infer_auto(0, &s_address_type);
++    }
++    if (result != 0) {
++        ESP_LOGE(TAG, "No Bluetooth address (%d)", result);
++        return;
++    }
++    advertise();
++    ESP_LOGI(TAG, "waiting for phone");
++}
++
++void host_task(void *)
++{
++    nimble_port_run();
++    nimble_port_freertos_deinit();
++}
++
++void configure_security()
++{
++    ble_hs_cfg.sm_io_cap = BLE_HS_IO_DISPLAY_ONLY;
++    ble_hs_cfg.sm_bonding = 1;
++    ble_hs_cfg.sm_mitm = 1;
++    ble_hs_cfg.sm_sc = 1;
++    // 手機會定期換藍牙位址，要交換識別金鑰，下次才認得出是同一支
++    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
++    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
++}
++
++} // namespace
++
++esp_err_t start()
++{
++    ESP_RETURN_ON_ERROR(popup::prepare(), TAG, "Prepare popup failed");
++    ESP_RETURN_ON_ERROR(nimble_port_init(), TAG, "Start Bluetooth failed");
++    ble_hs_cfg.sync_cb = on_sync;
++    ble_hs_cfg.reset_cb = [](int reason) { ESP_LOGW(TAG, "Bluetooth reset (%d)", reason); };
++    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
++    configure_security();
++    if (ble_svc_gap_device_name_set(BOARD_NAME) != 0) {
++        ESP_LOGW(TAG, "Set device name failed");
++    }
++    ble_store_config_init();
++    ble_npl_callout_init(&s_advertise_retry, nimble_port_get_dflt_eventq(), [](ble_npl_event *) { advertise(); },
++                         nullptr);
++    ble_npl_callout_init(&s_discover_retry, nimble_port_get_dflt_eventq(), [](ble_npl_event *) { discover(); },
++                         nullptr);
++    ble_npl_callout_init(&s_response_timeout, nimble_port_get_dflt_eventq(), [](ble_npl_event *) {
++        if (s_session.asking != Asking::NOTHING) {
++            ESP_LOGW(TAG, "Phone did not answer");
++            give_up_current();
++        }
++    }, nullptr);
++    nimble_port_freertos_init(host_task);
++    return ESP_OK;
++}
++
++} // namespace phone_notify
+diff --git a/examples/factory/components/PhoneNotify/phone_notify.hpp b/examples/factory/components/PhoneNotify/phone_notify.hpp
+new file mode 100644
+index 0000000..ac2935a
+--- /dev/null
++++ b/examples/factory/components/PhoneNotify/phone_notify.hpp
+@@ -0,0 +1,15 @@
++#pragma once
++
++#include "esp_err.h"
++
++// 用藍牙接 iPhone 的通知，跳在所有頁面和 App 上面。
++// 第一次要在 iPhone 的「設定 > 藍牙」點 BOARD_NAME，輸入板子畫面上的六位數；之後自動連線。
++// 通知內容是私人資料，只顯示在畫面上，不寫進日誌也不存檔。
++namespace phone_notify {
++
++constexpr char BOARD_NAME[] = "Red-ESP32";
++
++/** NVS 和 LVGL 都準備好之後呼叫一次。 */
++esp_err_t start();
++
++} // namespace phone_notify
 diff --git a/examples/factory/components/PixelGame/CMakeLists.txt b/examples/factory/components/PixelGame/CMakeLists.txt
 new file mode 100644
 index 0000000..f855a58
@@ -20376,10 +21239,18 @@ index aafcdf9..8336a5d 100644
      INCLUDE_DIRS "include"
      REQUIRES lvgl esp32_s3_touch_amoled_2_16 heap 78__xiaozhi-fonts)
 diff --git a/examples/factory/components/app_fonts/app_fonts.c b/examples/factory/components/app_fonts/app_fonts.c
-index 4dd6bc9..9a9ce0b 100644
+index 4dd6bc9..6e0b95b 100644
 --- a/examples/factory/components/app_fonts/app_fonts.c
 +++ b/examples/factory/components/app_fonts/app_fonts.c
-@@ -12,6 +12,10 @@
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <stdio.h>
++#include <sys/lock.h>
+ 
+ #include "bsp/esp-bsp.h"
+ #include "cbin_font.h"
+@@ -12,6 +13,10 @@
  #include "esp_log.h"
  #include "app_fonts.h"
  
@@ -20390,7 +21261,34 @@ index 4dd6bc9..9a9ce0b 100644
  static const char *TAG = "app_fonts";
  static const char FONT_20_PATH[] = BSP_SPIFFS_MOUNT_POINT "/fonts/font20.bin";
  static const char FONT_30_PATH[] = BSP_SPIFFS_MOUNT_POINT "/xiaozhi/font.bin";
-@@ -88,12 +92,12 @@ static void release(loaded_font_t *cache)
+@@ -25,8 +30,10 @@ typedef struct {
+ static loaded_font_t s_font_20;
+ static loaded_font_t s_font_30;
+ static unsigned int s_references;
++/* 通知的字型在背景執行緒載入，可能剛好有 App 也要用 */
++static _lock_t s_lock;
+ 
+-static const lv_font_t *load(loaded_font_t *cache, const char *path, const lv_font_t *fallback)
++static const lv_font_t *load_locked(loaded_font_t *cache, const char *path, const lv_font_t *fallback)
+ {
+     if (cache->font != NULL) {
+         return cache->font;
+@@ -74,6 +81,14 @@ static const lv_font_t *load(loaded_font_t *cache, const char *path, const lv_fo
+     return font;
+ }
+ 
++static const lv_font_t *load(loaded_font_t *cache, const char *path, const lv_font_t *fallback)
++{
++    _lock_acquire(&s_lock);
++    const lv_font_t *font = load_locked(cache, path, fallback);
++    _lock_release(&s_lock);
++    return font;
++}
++
+ static void release(loaded_font_t *cache)
+ {
+     if (cache->font != NULL) {
+@@ -88,29 +103,29 @@ static void release(loaded_font_t *cache)
  
  const lv_font_t *app_font_text_20(void)
  {
@@ -20405,6 +21303,30 @@ index 4dd6bc9..9a9ce0b 100644
  }
  
  void app_fonts_acquire(void)
+ {
++    _lock_acquire(&s_lock);
+     ++s_references;
++    _lock_release(&s_lock);
+ }
+ 
+ void app_fonts_release(void)
+ {
++    _lock_acquire(&s_lock);
+     if (s_references == 0) {
+         ESP_LOGW(TAG, "Ignoring unbalanced font release");
+-        return;
+-    }
+-    --s_references;
+-    if (s_references != 0) {
+-        return;
++    } else if (--s_references == 0) {
++        release(&s_font_20);
++        release(&s_font_30);
+     }
+-    release(&s_font_20);
+-    release(&s_font_30);
++    _lock_release(&s_lock);
+ }
 diff --git a/examples/factory/components/app_fonts/font_extra_20.c b/examples/factory/components/app_fonts/font_extra_20.c
 new file mode 100644
 index 0000000..c6de271
@@ -92760,10 +93682,10 @@ index 1cc3151..0000000
 -    return used;
 -}
 diff --git a/examples/factory/main/CMakeLists.txt b/examples/factory/main/CMakeLists.txt
-index a548c26..a17cda5 100644
+index a548c26..f556681 100644
 --- a/examples/factory/main/CMakeLists.txt
 +++ b/examples/factory/main/CMakeLists.txt
-@@ -1,22 +1,25 @@
+@@ -1,22 +1,26 @@
  idf_component_register(
      SRCS
          "main.cpp"
@@ -92784,6 +93706,7 @@ index a548c26..a17cda5 100644
          Motion
 -        Pomodoro
 -        Reader
++        PhoneNotify
 +        PixelGame
          rtc_service
          Settings
@@ -92836,7 +93759,7 @@ index 0000000..4434f29
 +    return HOME_KEY_NONE;
 +}
 diff --git a/examples/factory/main/main.cpp b/examples/factory/main/main.cpp
-index fa2509a..776b61f 100644
+index fa2509a..d1274ae 100644
 --- a/examples/factory/main/main.cpp
 +++ b/examples/factory/main/main.cpp
 @@ -15,6 +15,8 @@
@@ -92848,7 +93771,7 @@ index fa2509a..776b61f 100644
  #include "esp_check.h"
  #include "esp_err.h"
  #include "esp_heap_caps.h"
-@@ -26,21 +28,25 @@
+@@ -26,21 +28,26 @@
  
  #include "Drawpanel.hpp"
  #include "Gallery.hpp"
@@ -92869,6 +93792,7 @@ index fa2509a..776b61f 100644
 -#include "esp_brookesia_app_calculator.hpp"
  #include "rtc_service.h"
 +#include "home_key.h"
++#include "phone_notify.hpp"
 +#include "screen_rotate.h"
  #include "storage_service.h"
  #include "system_status.hpp"
@@ -92878,7 +93802,7 @@ index fa2509a..776b61f 100644
  
  #ifdef ESP_UTILS_LOG_TAG
  #undef ESP_UTILS_LOG_TAG
-@@ -389,6 +395,80 @@ void co5300_flush_area(lv_event_t *event)
+@@ -389,6 +396,80 @@ void co5300_flush_area(lv_event_t *event)
      area->y2 = ((area->y2 >> 1) << 1) + 1;
  }
  
@@ -92959,7 +93883,7 @@ index fa2509a..776b61f 100644
  lv_display_t *start_brookesia_display()
  {
      esp_lv_adapter_config_t adapter_config = ESP_LV_ADAPTER_DEFAULT_CONFIG();
-@@ -430,6 +510,10 @@ lv_display_t *start_brookesia_display()
+@@ -430,6 +511,10 @@ lv_display_t *start_brookesia_display()
          return nullptr;
      }
      lv_display_add_event_cb(display, co5300_flush_area, LV_EVENT_INVALIDATE_AREA, nullptr);
@@ -92970,7 +93894,7 @@ index fa2509a..776b61f 100644
  
      esp_lcd_touch_handle_t touch = nullptr;
      if (bsp_touch_get_handle(&touch) != ESP_OK) {
-@@ -595,23 +679,28 @@ extern "C" void app_main(void)
+@@ -595,23 +680,28 @@ extern "C" void app_main(void)
          systems::base::App *(*create)();
      };
      static constexpr Shortcut shortcuts[] = {
@@ -93004,7 +93928,7 @@ index fa2509a..776b61f 100644
          auto *app = shortcut.create();
          if (!app || phone->getManager().installApp(app) < systems::base::App::APP_ID_MIN) {
              ESP_UTILS_LOGE("Could not install %s", shortcut.name);
-@@ -624,8 +713,16 @@ extern "C" void app_main(void)
+@@ -624,8 +714,16 @@ extern "C" void app_main(void)
          LvLockGuard gui_guard;
          auto *status_timer = lv_timer_create(update_desktop_status, 1000, phone);
          ESP_UTILS_CHECK_NULL_EXIT(status_timer, "Create desktop timer failed");
@@ -93022,7 +93946,7 @@ index fa2509a..776b61f 100644
  
          // The adapter starts before Brookesia builds its object tree.  Invalidate
          // the completed screen once so the first frame is not dependent on the
-@@ -643,6 +740,10 @@ extern "C" void app_main(void)
+@@ -643,6 +741,10 @@ extern "C" void app_main(void)
              "Battery/Wi-Fi status monitor unavailable: %s", esp_err_to_name(status_result)
          );
      }
@@ -93033,13 +93957,17 @@ index fa2509a..776b61f 100644
  
      {
          LvLockGuard gui_guard;
-@@ -661,4 +762,8 @@ extern "C" void app_main(void)
+@@ -661,4 +763,12 @@ extern "C" void app_main(void)
      ESP_UTILS_CHECK_ERROR_EXIT(
          ui_diagnostics_start(phone, display), "Start UI diagnostics failed"
      );
 +    const esp_err_t remote_result = usb_remote_start(phone);
 +    if (remote_result != ESP_OK) {
 +        ESP_UTILS_LOGW("USB remote control unavailable: %s", esp_err_to_name(remote_result));
++    }
++    const esp_err_t notify_result = phone_notify::start();
++    if (notify_result != ESP_OK) {
++        ESP_UTILS_LOGW("Phone notifications unavailable: %s", esp_err_to_name(notify_result));
 +    }
  }
 diff --git a/examples/factory/main/remote_command.h b/examples/factory/main/remote_command.h
@@ -93485,7 +94413,7 @@ index 0000000..cf8caf2
 +// 從 USB 序列埠收遙控指令（格式見 remote_command.h）：滑動當成手指滑了一下，亮度直接改螢幕，也能列出、打開 App。
 +esp_err_t usb_remote_start(esp_brookesia::systems::phone::Phone *phone);
 diff --git a/examples/factory/sdkconfig.defaults b/examples/factory/sdkconfig.defaults
-index c02d936..5732b7c 100644
+index c02d936..22bab14 100644
 --- a/examples/factory/sdkconfig.defaults
 +++ b/examples/factory/sdkconfig.defaults
 @@ -52,11 +52,12 @@ CONFIG_LV_FONT_MONTSERRAT_26=y
@@ -93535,6 +94463,27 @@ index c02d936..5732b7c 100644
 +CONFIG_FATFS_CODEPAGE_437=y
  CONFIG_FATFS_API_ENCODING_UTF_8=y
  CONFIG_FATFS_FS_LOCK=16
+ 
+@@ -112,6 +117,20 @@ CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUB_I2C_SUPPORT=y
+ CONFIG_ESP_BOARD_DEV_CUSTOM_SUPPORT=y
+ CONFIG_LV_USE_TINY_TTF=y
+ 
++# Bluetooth LE for iPhone notifications (PhoneNotify): one phone at a time. The
++# host's buffers go to PSRAM; internal RAM is short once Wi-Fi and audio run.
++CONFIG_BT_ENABLED=y
++CONFIG_BT_NIMBLE_ENABLED=y
++CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
++CONFIG_BT_NIMBLE_NVS_PERSIST=y
++CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
++CONFIG_BT_NIMBLE_SM_LEGACY=n
++CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
++CONFIG_BT_CTRL_BLE_MAX_ACT=2
++# Saves about 20 KB of internal RAM. AI chat still cannot start with Bluetooth on
++# (its audio front end needs about 63 KB); the owner does not use it.
++CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
++
+ # Keep the LVGL software draw stack in PSRAM and reserve internal SRAM for audio.
+ CONFIG_ESP_LVGL_ADAPTER_LVGL_THREAD_STACK_IN_PSRAM=y
  
 diff --git a/examples/factory/spiffs/README.txt b/examples/factory/spiffs/README.txt
 index 122ef23..ce99ecb 100644
