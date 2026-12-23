@@ -6,7 +6,7 @@
 
 - Waveshare ESP32-S3-Touch-AMOLED-2.16
 - 可以傳資料的 USB 線（只能充電的線不行）
-- 選配：FAT 格式的 microSD，放音樂、圖片、影片
+- 選配：FAT 格式的 microSD，放圖片、影片
 
 ## 2. 要下載的東西
 
@@ -99,7 +99,7 @@ idf.py build
 [System.IO.Ports.SerialPort]::GetPortNames()
 ```
 
-**第一次，整套燒**。會重寫內建音樂等素材的分割區：
+**第一次，整套燒**。會重寫放中文字型和提示音的素材分割區：
 
 ```powershell
 idf.py -p COM3 flash
@@ -173,6 +173,7 @@ python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/c
 | 換頁淡入淡出 | `components\PixelGame\PageFade.cpp` |
 | 錶面上下滑直接送螢幕 | `components\PixelGame\SlideDirect.cpp` |
 | 歌詞 | `components\Lyrics`：連 Spotify 與找歌詞在 `spotify_service.cpp`，解析在 `song_data.cpp`；畫面在模擬器的 `lyrics_view.c`，歌詞字的大小是 `LYRICS_SCALE` |
+| 月曆 | 抓假日在 `components\PixelGame\holiday_service.cpp`；解析在模擬器的 `holidays.c`，畫面在 `calendar_view.c` |
 | 開機的預設亮度 | `components\esp32_s3_touch_amoled_2_16\src\bsp_compat.c` 的 `bsp_display_backlight_on` |
 | 從 USB 收遙控指令（滑動、亮度、開 App、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
@@ -197,6 +198,8 @@ python components\app_fonts\gen_extra.py C:/esp/fonts
 
 歌詞畫面可以在模擬器看，用的是自編歌詞：`.\main.exe lyrics`。
 
+月曆也可以：先下載 <https://cdn.jsdelivr.net/gh/ruyut/TaiwanCalendar/data/2027.json>，再跑 `.\main.exe calendar 2027.json`。假日名稱是從網路抓的，出現新的字要加進 `gen_zh_ui.py` 的 `CALENDAR` 再重產字型。
+
 錶面用的是另一份手工字型 `zh_font.h`，加新字要自己補點陣。
 
 新增遊戲或錶面的 `.c` 檔時，兩個地方都要加：模擬器的 `CMakeLists.txt` 和板子的 `components\PixelGame\CMakeLists.txt`。
@@ -208,8 +211,8 @@ python components\app_fonts\gen_extra.py C:/esp/fonts
 - **一次重畫整頁，滑動會失靈**：畫面更新和觸控讀取在同一條執行緒。新畫面要走 `pix_begin`／`pix_present`，只重畫有變的地方。
 - **大塊記憶體要放 PSRAM**：內部記憶體要留給 Wi-Fi 和語音。
 - **堆疊在 PSRAM 的執行緒不能讀寫 flash（NVS、SPIFFS）**：一碰就當機重開。要在別的執行緒讀寫。
-- **韌體空間**：主程式分割區是 8,388,608 位元組，目前用約 6.91 MB，剩約 1.47 MB。看哪裡占空間：`python -m esp_idf_size --files build\amoled_216_factory.map`（要在 ESP-IDF 的環境裡跑）。
-- **英文字型只開有用到的大小**：34、36、38、42 已關掉（`sdkconfig.defaults`）。程式要用到時再打開，不然會編不過。
+- **韌體空間**：主程式分割區是 8,388,608 位元組，目前用約 6.71 MB，剩約 1.68 MB。素材分割區 6 MB，用約 3.8 MB，幾乎都是中文字型。看哪裡占空間：`python -m esp_idf_size --files build\amoled_216_factory.map`（要在 ESP-IDF 的環境裡跑）。
+- **英文字型只開有用到的大小**：34 到 42 已關掉（`sdkconfig.defaults`）。程式要用到時再打開，不然會編不過。
 - **改 `sdkconfig.defaults` 不會影響已經存在的 `sdkconfig`**：兩邊都要改，或刪掉 `sdkconfig` 重新產生。
 - **編譯時不要改原始碼**：會編出新舊混在一起的韌體。
 - **找不到 COM 埠**：先換線、換孔。仍沒有就按住 BOOT 再插 USB，進下載模式。

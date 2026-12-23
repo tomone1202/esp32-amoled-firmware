@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 4c113de..1b07509 100644
+index 4c113de..90f96d5 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -85,6 +85,14 @@ if(USE_FREERTOS)
+@@ -85,6 +85,17 @@ if(USE_FREERTOS)
  else()
      add_executable(main
          ${PROJECT_SOURCE_DIR}/main/src/main.c
@@ -14,6 +14,9 @@ index 4c113de..1b07509 100644
 +        ${PROJECT_SOURCE_DIR}/main/src/lyrics.c
 +        ${PROJECT_SOURCE_DIR}/main/src/lyrics_view.c
 +        ${PROJECT_SOURCE_DIR}/main/src/lyrics_demo.c
++        ${PROJECT_SOURCE_DIR}/main/src/holidays.c
++        ${PROJECT_SOURCE_DIR}/main/src/calendar_view.c
++        ${PROJECT_SOURCE_DIR}/main/src/calendar_demo.c
          ${PROJECT_SOURCE_DIR}/main/src/mouse_cursor_icon.c
      )
  endif()
@@ -40,7 +43,7 @@ index 29ad1b7..83cb271 100644
  /** 1: Enable system monitor component */
  #define LV_USE_SYSMON   1
 diff --git a/main/src/main.c b/main/src/main.c
-index 731efba..cd33553 100644
+index 731efba..7bccf55 100644
 --- a/main/src/main.c
 +++ b/main/src/main.c
 @@ -10,12 +10,13 @@
@@ -58,16 +61,17 @@ index 731efba..cd33553 100644
  
  /*********************
   *      DEFINES
-@@ -43,6 +44,8 @@ static lv_display_t * hal_init(int32_t w, int32_t h);
+@@ -43,6 +44,9 @@ static lv_display_t * hal_init(int32_t w, int32_t h);
   **********************/
  
  extern void freertos_main(void);
 +extern void app_ui_init(void);
 +extern bool lyrics_demo_init(const char * folder);
++extern bool calendar_demo_init(const char * path, const char * folder);
  
  /*********************
   *      DEFINES
-@@ -73,11 +76,15 @@ int main(int argc, char **argv)
+@@ -73,11 +77,17 @@ int main(int argc, char **argv)
    lv_init();
  
    /*Initialize the HAL (display, input devices, tick) for LVGL*/
@@ -79,6 +83,8 @@ index 731efba..cd33553 100644
 -  lv_demo_widgets();
 +  if(argc > 1 && strcmp(argv[1], "lyrics") == 0) {
 +    if(!lyrics_demo_init(argc > 2 ? argv[2] : NULL)) return 0;
++  } else if(argc > 1 && strcmp(argv[1], "calendar") == 0) {
++    if(!calendar_demo_init(argc > 2 ? argv[2] : NULL, argc > 3 ? argv[3] : NULL)) return 0;
 +  } else {
 +    app_ui_init();
 +  }

@@ -16,14 +16,11 @@ ICONS = pathlib.Path(__file__).resolve().parent / "icons"
 
 # 名稱: (元件資料夾, 變數名稱, 大小)
 APPS = {
-    "音樂": ("MusicPlayer", "img_app_musicplayer", ICON),
     "相簿": ("Gallery", "img_app_gallery", ICON),
     "影片": ("VideoPlayer", "img_app_vedioplayer", FULL),   # 影片 App 裡也拿它當大圖
-    "閱讀": ("Reader", "img_app_reader", ICON),
     "動作感測": ("Motion", "img_app_motion", ICON),
     "頻譜": ("SpecAnalyzer", "img_app_specanalyzer", ICON),
     "畫板": ("draw", "img_app_drawpanel", ICON),
-    "計算機": ("brookesia_app_calculator", "img_app_calculator", ICON),
     "天氣": ("Weather", "img_app_weather", ICON),
     "AI 聊天": ("XiaozhiApp", "img_app_xiaozhi", ICON),
     "設定": ("Settings", "img_app_settings", ICON),

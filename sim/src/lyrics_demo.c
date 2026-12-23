@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "lvgl.h"
+#include "demo.h"
 #include "lyrics_view.h"
 
 #define DURATION 215000
@@ -26,7 +26,7 @@ static const char LRC[] =
 static lyrics_t g_lyrics;
 static uint32_t g_start;
 
-static const lv_font_t * load_font(int size)
+const lv_font_t * demo_load_font(int size)
 {
     static void * data;
     static size_t length;
@@ -44,7 +44,7 @@ static const lv_font_t * load_font(int size)
     return font != NULL ? font : &lv_font_montserrat_20;
 }
 
-static void save_shot(const char * folder, const char * name)
+void demo_save_shot(const char * folder, const char * name)
 {
     lv_draw_buf_t * shot = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_XRGB8888);
     if(shot == NULL) {
@@ -83,25 +83,25 @@ static void save_all(const char * folder)
     const char * title = "慢慢走回家", * artist = "示範樂團";
     lyrics_view_set_song(title, artist, DURATION, "找歌詞中");
     lyrics_view_set_position(500, true);
-    save_shot(folder, "1-loading");
+    demo_save_shot(folder, "1-loading");
     lyrics_view_set_lyrics(&g_lyrics);
     lyrics_view_set_position(6000, true);
-    save_shot(folder, "2-start");
+    demo_save_shot(folder, "2-start");
     lyrics_view_set_position(15000, true);
-    save_shot(folder, "3-long-line");
+    demo_save_shot(folder, "3-long-line");
     lyrics_view_set_position(24500, false);
-    save_shot(folder, "4-languages-paused");
+    demo_save_shot(folder, "4-languages-paused");
     lyrics_view_set_song("A Very Long Song Title That Does Not Fit On One Line (Remastered)", artist, DURATION, "找不到歌詞");
     lyrics_view_set_position(61000, true);
-    save_shot(folder, "5-not-found");
+    demo_save_shot(folder, "5-not-found");
     lyrics_view_set_song("", "", 0, "Spotify 沒有在播放");
-    save_shot(folder, "6-idle");
+    demo_save_shot(folder, "6-idle");
 }
 
 /** 存完圖回 false，呼叫的人就結束程式。 */
 bool lyrics_demo_init(const char * folder)
 {
-    lyrics_view_create(lv_screen_active(), load_font(20), load_font(30));
+    lyrics_view_create(lv_screen_active(), demo_load_font(20), demo_load_font(30));
     if(!lyrics_parse(&g_lyrics, LRC, true)) return false;
     if(folder != NULL) {
         save_all(folder);
