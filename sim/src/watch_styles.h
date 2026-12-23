@@ -14,4 +14,4 @@ typedef struct {
 } watch_weather_t;
 
 void watch_style_set_weather(const watch_weather_t * weather);
-void watch_style_draw(int style, const struct tm * t, int battery, int tick);
+void watch_style_draw(int style, const struct tm * t, int tick);

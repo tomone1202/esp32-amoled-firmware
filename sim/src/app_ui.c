@@ -1,6 +1,6 @@
 /**
  * 480x480 像素風錶面 v3（模擬器預覽）
- *   對戰畫面風格：上方野生怪獸＋日期與電量條，下方自己的怪獸＋時間與經驗條，底部對話框。
+ *   對戰畫面風格：上方野生怪獸＋日期，下方自己的怪獸＋時間與經驗條，底部對話框。
  *   整張畫在 120x120 的邏輯畫布上，放大 4 倍顯示，像素才會方正。
  *   上下滑：換樣式（其他款在 watch_styles.c），畫面跟著手指走。
  *   點畫面：對話框換下一句；「攻擊」那句會讓上方怪獸閃爍。
@@ -27,7 +27,6 @@
 #define C_BG      0xE6E6F5
 #define C_INK     0x283040
 #define C_WHITE   0xF8F8FF
-#define C_HP      0x38C048
 #define C_XP      0x48A0F8
 #define C_BAR_BG  0x485060
 #define C_GRASS   0x78C860
@@ -38,7 +37,6 @@ static pix_view_t * g_view = &g_views[0];   /* 正在畫的那張 */
 static lv_obj_t * g_canvas[2];
 static int g_cur, g_style;
 static bool g_face_active = true;
-static int g_battery = 72;   /* 模擬器假電量；板子由 watch_face_set_battery 給 */
 static int g_tick;
 static int g_msg;
 static int g_flash;
@@ -372,12 +370,10 @@ static void draw_battle(void)
     bool hide_enemy = g_flash > 0 && (g_flash % 2);
     if(!hide_enemy) sprite_v3(68, 1 - bob, MEWTWO, 58);
 
-    /* 上方資訊面板：名字／等級／電量 */
-    panel(2, 2, 64, 24);
+    /* 上方資訊面板：名字／等級 */
+    panel(2, 2, 64, 14);
     pix_textz(5, 4, "超夢", C_INK);
     text(34, 7, "LV50", 1, C_INK);
-    pix_textz(5, 14, "電量", 0xB87A1E);
-    hbar(32, 16, 30, g_battery, C_HP);
 
     /* 日期（大字）＋年份 */
     if(t) {
@@ -458,7 +454,7 @@ static void draw_slot(int slot, int style)
     else {
         const time_t now = time(NULL);
         const struct tm * t = localtime(&now);
-        if(t) watch_style_draw(style, t, g_battery, g_tick);
+        if(t) watch_style_draw(style, t, g_tick);
     }
     pix_present(g_canvas[slot], g_view);
 }
@@ -646,8 +642,6 @@ void watch_face_set_active(bool on)
     }
     if(on) draw_frame();
 }
-
-void watch_face_set_battery(int pct) { g_battery = pct < 0 ? 0 : (pct > 100 ? 100 : pct); }
 
 #ifndef ESP_PLATFORM   /* 以下只有模擬器用；板子的桌面是 Brookesia */
 static lv_obj_t * g_tv;

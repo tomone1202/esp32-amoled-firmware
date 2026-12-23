@@ -13,7 +13,6 @@ void watch_face_set_active(bool on);         /* 看不到時設 false，不重�
  * 回傳 false＝沒畫成，改由 LVGL 畫。模擬器不設，照樣用 LVGL。 */
 typedef bool (*watch_direct_draw_t)(const uint16_t * cur, const uint16_t * next, int offset, int side);
 void watch_face_set_direct_draw(watch_direct_draw_t draw);
-void watch_face_set_battery(int pct);        /* 0-100；小於 0 = 不知道，顯示空條 */
 
 #ifdef __cplusplus
 }

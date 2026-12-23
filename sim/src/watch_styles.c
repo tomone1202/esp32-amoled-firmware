@@ -7,16 +7,8 @@
 
 static const char * const WEEKDAY[] = { "週日", "週一", "週二", "週三", "週四", "週五", "週六" };
 
-static void battery_bar(int x, int y, int w, int pct, uint32_t frame, uint32_t back)
-{
-    pix_rect(x, y, x + w - 1, y + 6, frame);
-    pix_vline(x + w, y + 2, y + 4, frame);
-    pix_fill(x + 1, y + 1, w - 2, 5, back);
-    pix_fill(x + 2, y + 2, (w - 4) * pct / 100, 3, pct <= 20 ? 0xF05848 : 0x48C868);
-}
-
 /* ---------- 1 簡約 ---------- */
-static void draw_minimal(const struct tm * t, int battery)
+static void draw_minimal(const struct tm * t)
 {
     const uint32_t white = 0xF4F4F4, dim = 0x606468, accent = 0xFF8038;
     char buf[8];
@@ -28,8 +20,6 @@ static void draw_minimal(const struct tm * t, int battery)
     pix_textz(13, 86, WEEKDAY[t->tm_wday], dim);
     lv_snprintf(buf, sizeof(buf), "%02d.%02d", t->tm_mon + 1, t->tm_mday);
     pix_text(88, 88, buf, 1, dim);
-    lv_snprintf(buf, sizeof(buf), "%d", battery);
-    pix_text(107 - pix_text_w(buf, 1), 28, buf, 1, battery <= 20 ? 0xF05848 : dim);
 }
 
 /* ---------- 2 霓虹落日 ---------- */
@@ -41,7 +31,7 @@ static void neon_text(int x, int y, const char * s, int scale, uint32_t glow, ui
     pix_text(x, y, s, scale, rgb);
 }
 
-static void draw_neon(const struct tm * t, int battery, int tick)
+static void draw_neon(const struct tm * t, int tick)
 {
     static const uint32_t SKY[] = { 0x100828, 0x1C0C40, 0x301058, 0x501868, 0x802070 };
     static const uint32_t SUN[] = { 0xFFE868, 0xFFC850, 0xFFA048, 0xFF7058, 0xFF4878, 0xF83098 };
@@ -81,7 +71,6 @@ static void draw_neon(const struct tm * t, int battery, int tick)
     pix_textz(25, 92, WEEKDAY[t->tm_wday], cyan);
     lv_snprintf(buf, sizeof(buf), "%02d.%02d", t->tm_mon + 1, t->tm_mday);
     neon_text(56, 92, buf, 2, 0x186080, cyan);
-    battery_bar(94, 5, 20, battery, cyan, SKY[0]);
 }
 
 /* ---------- 3 風景 ---------- */
@@ -158,7 +147,7 @@ static void draw_bolt(void)
     for(int i = 0; i < 9; i++) pix_fill(78 - i / 2, 76 + i, 2, 1, c);
 }
 
-static void draw_scene(const struct tm * t, int battery, int tick)
+static void draw_scene(const struct tm * t, int tick)
 {
     const int minutes = t->tm_hour * 60 + t->tm_min;
     const int rise = g_weather.valid ? g_weather.sunrise : 6 * 60;
@@ -230,12 +219,11 @@ static void draw_scene(const struct tm * t, int battery, int tick)
     pix_textz(26, 42, WEEKDAY[t->tm_wday], s->text);
     lv_snprintf(buf, sizeof(buf), "%02d.%02d", t->tm_mon + 1, t->tm_mday);
     pix_text(54, 42, buf, 2, s->text);
-    battery_bar(94, 110, 20, battery, 0xA8B4CC, s->ground);
 }
 
-void watch_style_draw(int style, const struct tm * t, int battery, int tick)
+void watch_style_draw(int style, const struct tm * t, int tick)
 {
-    if(style == 1) draw_minimal(t, battery);
-    else if(style == 2) draw_neon(t, battery, tick);
-    else draw_scene(t, battery, tick);
+    if(style == 1) draw_minimal(t);
+    else if(style == 2) draw_neon(t, tick);
+    else draw_scene(t, tick);
 }

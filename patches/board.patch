@@ -7822,10 +7822,10 @@ index 0000000..ad4ead1
 +} // namespace esp_brookesia::apps
 diff --git a/examples/factory/components/PixelGame/WatchPage.cpp b/examples/factory/components/PixelGame/WatchPage.cpp
 new file mode 100644
-index 0000000..406c20c
+index 0000000..95140c8
 --- /dev/null
 +++ b/examples/factory/components/PixelGame/WatchPage.cpp
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,368 @@
 +#include "WatchPage.hpp"
 +#include "PageFade.hpp"
 +#include "SlideDirect.hpp"
@@ -7834,7 +7834,6 @@ index 0000000..406c20c
 +#include <ctime>
 +
 +#include "lvgl.h"
-+#include "system_status.hpp"
 +#ifdef ESP_UTILS_LOG_TAG
 +#   undef ESP_UTILS_LOG_TAG
 +#endif
@@ -7906,7 +7905,7 @@ index 0000000..406c20c
 +    return SKY_CLEAR;
 +}
 +
-+// 電量與天氣：錶面自己不去查，由這裡定時給
++// 天氣：錶面自己不去查，由這裡定時給
 +void update_status()
 +{
 +    s_status_tick = lv_tick_get();
@@ -7919,9 +7918,6 @@ index 0000000..406c20c
 +        .sunset = report.data.sunset,
 +    };
 +    watch_style_set_weather(&sky);
-+    brookesia::system_status::Snapshot snapshot;
-+    const bool known = brookesia::system_status::get_snapshot(snapshot) && snapshot.battery_valid;
-+    watch_face_set_battery(known ? snapshot.battery_percent : -1);
 +}
 +
 +void leave_game()
