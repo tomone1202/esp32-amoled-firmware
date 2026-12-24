@@ -27,6 +27,7 @@
 #define C_BG      0xE6E6F5
 #define C_INK     0x283040
 #define C_WHITE   0xF8F8FF
+#define C_HP      0x38C048
 #define C_XP      0x48A0F8
 #define C_BAR_BG  0x485060
 #define C_GRASS   0x78C860
@@ -370,10 +371,12 @@ static void draw_battle(void)
     bool hide_enemy = g_flash > 0 && (g_flash % 2);
     if(!hide_enemy) sprite_v3(68, 1 - bob, MEWTWO, 58);
 
-    /* 上方資訊面板：名字／等級 */
-    panel(2, 2, 64, 14);
+    /* 上方資訊面板：名字／等級／血條（裝飾，固定全滿） */
+    panel(2, 2, 64, 24);
     pix_textz(5, 4, "超夢", C_INK);
     text(34, 7, "LV50", 1, C_INK);
+    text(6, 17, "HP", 1, C_INK);
+    hbar(16, 17, 46, 100, C_HP);
 
     /* 日期（大字）＋年份 */
     if(t) {
