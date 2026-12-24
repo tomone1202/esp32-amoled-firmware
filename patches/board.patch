@@ -6579,12 +6579,13 @@ index 0000000..9883a06
 +target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-missing-field-initializers -Wno-misleading-indentation)
 diff --git a/examples/factory/components/PhoneNotify/app_filter.cpp b/examples/factory/components/PhoneNotify/app_filter.cpp
 new file mode 100644
-index 0000000..8dc0fbb
+index 0000000..5647bf0
 --- /dev/null
 +++ b/examples/factory/components/PhoneNotify/app_filter.cpp
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,123 @@
 +#include "app_filter.hpp"
 +
++#include <atomic>
 +#include <cstring>
 +#include <mutex>
 +
@@ -6603,8 +6604,11 @@ index 0000000..8dc0fbb
 +std::mutex s_lock;
 +notify_apps_t *s_list;   // 約 6 KB，放外部記憶體；沒載入時是空的
 +
++std::atomic<uint32_t> s_revision;
++
 +void save_locked()
 +{
++    ++s_revision;
 +    nvs_handle_t handle;
 +    esp_err_t result = nvs_open(NVS_SPACE, NVS_READWRITE, &handle);
 +    if (result == ESP_OK) {
@@ -6685,7 +6689,7 @@ index 0000000..8dc0fbb
 +    }
 +}
 +
-+void set_muted(const char *app_id, bool muted)
++bool set_muted(const char *app_id, bool muted)
 +{
 +    const std::lock_guard guard(s_lock);
 +    notify_app_t *app = s_list == nullptr ? nullptr : notify_apps_find(s_list, app_id);
@@ -6693,15 +6697,21 @@ index 0000000..8dc0fbb
 +        app->muted = muted;
 +        save_locked();
 +    }
++    return app != nullptr;
++}
++
++uint32_t revision()
++{
++    return s_revision;
 +}
 +
 +} // namespace phone_notify::app_filter
 diff --git a/examples/factory/components/PhoneNotify/app_filter.hpp b/examples/factory/components/PhoneNotify/app_filter.hpp
 new file mode 100644
-index 0000000..ad8569d
+index 0000000..8d987b8
 --- /dev/null
 +++ b/examples/factory/components/PhoneNotify/app_filter.hpp
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,29 @@
 +#pragma once
 +
 +#include "esp_err.h"
@@ -6725,7 +6735,10 @@ index 0000000..ad8569d
 +
 +int muted_count();
 +void copy_list(notify_apps_t *out);
-+void set_muted(const char *app_id, bool muted);
++/** 清單裡沒有這個 App 時回傳 false。 */
++bool set_muted(const char *app_id, bool muted);
++/** 清單每改一次就換一個數字，畫面靠它知道要不要重畫。 */
++uint32_t revision();
 +
 +} // namespace phone_notify::app_filter
 diff --git a/examples/factory/components/PhoneNotify/notify_popup.cpp b/examples/factory/components/PhoneNotify/notify_popup.cpp
@@ -16466,10 +16479,10 @@ index 8a50ff0..f8798ae 100644
  
 diff --git a/examples/factory/components/Settings/ui/NotifyPage.cpp b/examples/factory/components/Settings/ui/NotifyPage.cpp
 new file mode 100644
-index 0000000..ed7d599
+index 0000000..5cdc1a3
 --- /dev/null
 +++ b/examples/factory/components/Settings/ui/NotifyPage.cpp
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,139 @@
 +#include "NotifyPage.hpp"
 +
 +#include "../Settings.hpp"
@@ -16519,18 +16532,37 @@ index 0000000..ed7d599
 +        settings_ui::add_section(list, "記憶體不足，請重新開啟", style_section);
 +        return true;
 +    }
++    show_apps();
++    refresh_timer = lv_timer_create(refresh_cb, 500, this);
++    return true;
++}
++
++void NotifyPage::show_apps()
++{
++    lv_obj_clean(list);
++    shown_revision = phone_notify::app_filter::revision();   // 先記再讀，讀的途中有改也會再更新一次
 +    phone_notify::app_filter::copy_list(apps);
 +    if (apps->count == 0) {
 +        lv_obj_t *hint = settings_ui::add_section(list, "還沒有 App 傳過通知。手機收到通知後，傳的 App 會列在這裡。",
 +                                                  style_section);
 +        lv_label_set_long_mode(hint, LV_LABEL_LONG_MODE_WRAP);
-+        return true;
++        return;
 +    }
 +    settings_ui::add_section(list, "關掉的 App 不會跳出通知", style_section);
 +    for (int i = 0; i < apps->count; ++i) {
 +        add_app(apps->apps[i]);
 +    }
-+    return true;
++}
++
++void NotifyPage::refresh_cb(lv_timer_t *timer)
++{
++    auto *self = static_cast<NotifyPage *>(lv_timer_get_user_data(timer));
++    if (self->shown_revision != phone_notify::app_filter::revision()) {
++        const int32_t scrolled = lv_obj_get_scroll_y(self->list);
++        self->show_apps();
++        lv_obj_update_layout(self->list);
++        lv_obj_scroll_to_y(self->list, scrolled, LV_ANIM_OFF);
++    }
 +}
 +
 +void NotifyPage::add_app(const notify_app_t &app)
@@ -16560,7 +16592,9 @@ index 0000000..ed7d599
 +    auto *toggle = static_cast<lv_obj_t *>(lv_obj_get_user_data(lv_event_get_current_target_obj(e)));
 +    const bool show = !lv_obj_has_state(toggle, LV_STATE_CHECKED);
 +    lv_obj_set_state(toggle, LV_STATE_CHECKED, show);
-+    phone_notify::app_filter::set_muted(app->id, !show);
++    if (phone_notify::app_filter::set_muted(app->id, !show)) {
++        ++requestInstance()->shown_revision;   // 自己改的這一次畫面已經對了，不用重畫
++    }
 +}
 +
 +bool NotifyPage::back()
@@ -16572,6 +16606,10 @@ index 0000000..ed7d599
 +bool NotifyPage::close()
 +{
 +    if (page_root != nullptr) {
++        if (refresh_timer != nullptr) {
++            lv_timer_delete(refresh_timer);
++            refresh_timer = nullptr;
++        }
 +        lv_obj_delete(page_root);
 +        page_root = nullptr;
 +        list = nullptr;
@@ -16586,10 +16624,10 @@ index 0000000..ed7d599
 +} // namespace esp_brookesia::apps
 diff --git a/examples/factory/components/Settings/ui/NotifyPage.hpp b/examples/factory/components/Settings/ui/NotifyPage.hpp
 new file mode 100644
-index 0000000..c9a39d7
+index 0000000..bb298d2
 --- /dev/null
 +++ b/examples/factory/components/Settings/ui/NotifyPage.hpp
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,38 @@
 +#pragma once
 +
 +#include "esp_brookesia.hpp"
@@ -16598,7 +16636,7 @@ index 0000000..c9a39d7
 +
 +namespace esp_brookesia::apps {
 +
-+/** 選哪些 App 的手機通知要跳出來。清單是傳過通知的 App，打開這一頁時讀一次。 */
++/** 選哪些 App 的手機通知要跳出來。清單是傳過通知的 App；電腦上改了或有新的 App，畫面會跟著更新。 */
 +class NotifyPage : public systems::phone::App {
 +public:
 +    static NotifyPage *requestInstance(bool use_status_bar = false, bool use_navigation_bar = false);
@@ -16611,12 +16649,16 @@ index 0000000..c9a39d7
 +
 +private:
 +    static void toggle_cb(lv_event_t *e);
++    static void refresh_cb(lv_timer_t *timer);
++    void show_apps();
 +    void add_app(const notify_app_t &app);
 +
 +    static NotifyPage *_instance;
 +    lv_obj_t *page_root = nullptr;
 +    lv_obj_t *list = nullptr;
 +    notify_apps_t *apps = nullptr;   // 每一列的事件指著這裡，關頁才釋放
++    lv_timer_t *refresh_timer = nullptr;
++    uint32_t shown_revision = 0;
 +    lv_style_t style_list;
 +    lv_style_t style_row;
 +    lv_style_t style_section;
@@ -94801,10 +94843,10 @@ index fa2509a..d1274ae 100644
  }
 diff --git a/examples/factory/main/remote_command.h b/examples/factory/main/remote_command.h
 new file mode 100644
-index 0000000..3078e17
+index 0000000..442cdce
 --- /dev/null
 +++ b/examples/factory/main/remote_command.h
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,189 @@
 +/* 電腦送來的遙控指令：解讀文字，以及算出滑動時每個時間點手指該在哪。
 + * 只有計算，不碰硬體，電腦上也能測。
 + *   u d l r     手指往上、下、左、右滑
@@ -94813,6 +94855,8 @@ index 0000000..3078e17
 + *   o3 加換行   打開編號 3 的 App
 + *   o 加換行    列出所有 App 的編號與名稱
 + *   h           回到桌面第一頁
++ *   n 加換行    列出傳過手機通知的 App，和要不要跳通知
++ *   n1<App 編號> 加換行  這個 App 的通知要跳；n0 是不跳
 + *   s<Client ID> <登入憑證> <憑證長度> 加換行  存 Spotify 登入資料，長度不符就不存 */
 +#pragma once
 +
@@ -94838,13 +94882,18 @@ index 0000000..3078e17
 +
 +typedef enum {
 +    REMOTE_NONE, REMOTE_SWIPE, REMOTE_GET_BRIGHTNESS, REMOTE_SET_BRIGHTNESS, REMOTE_LIST_APPS, REMOTE_OPEN_APP,
-+    REMOTE_DESKTOP, REMOTE_LOGIN, REMOTE_LOGIN_INVALID
++    REMOTE_DESKTOP, REMOTE_LOGIN, REMOTE_LOGIN_INVALID, REMOTE_LIST_NOTIFY, REMOTE_SET_NOTIFY
 +} remote_event_t;
++
++#define REMOTE_NOTIFY_ID_MAX 128   /* 跟 ancs.h 的 ANCS_APP_ID_MAX 一樣 */
 +
 +typedef struct {
 +    char number_for;      /* 收到 b 或 o，等數字和換行；0＝沒在等 */
 +    bool has_value;
 +    int value;            /* REMOTE_SET_BRIGHTNESS 時是亮度，REMOTE_OPEN_APP 時是 App 編號 */
++    bool in_notify;       /* 收到 n，等到換行為止 */
++    int notify_length;    /* 超過上限時停在陣列大小 */
++    char notify[REMOTE_NOTIFY_ID_MAX + 2];   /* REMOTE_SET_NOTIFY 時：第一個字是 0 或 1，後面是手機 App 的編號 */
 +    bool in_login;        /* 收到 s，等到換行為止都是登入資料 */
 +    int login_length;     /* 超過上限時停在 REMOTE_LOGIN_MAX */
 +    int login_split;      /* 空白的位置，也就是 Client ID 的長度；0＝還沒看到 */
@@ -94882,11 +94931,35 @@ index 0000000..3078e17
 +    return REMOTE_LOGIN;
 +}
 +
++static inline remote_event_t remote_parse_notify(remote_parser_t *parser, char key)
++{
++    const int size = (int)sizeof(parser->notify);
++    if (key != '\n') {
++        if (parser->notify_length < size) {
++            parser->notify[parser->notify_length++] = key;
++        }
++        return REMOTE_NONE;
++    }
++    parser->in_notify = false;
++    if (parser->notify_length == 0) {
++        return REMOTE_LIST_NOTIFY;
++    }
++    if (parser->notify_length < 2 || parser->notify_length >= size
++        || (parser->notify[0] != '0' && parser->notify[0] != '1')) {
++        return REMOTE_NONE;
++    }
++    parser->notify[parser->notify_length] = '\0';
++    return REMOTE_SET_NOTIFY;
++}
++
 +/* 一次餵一個字元。看不懂的字元不理；REMOTE_SWIPE 時方向就是這個字元 */
 +static inline remote_event_t remote_parse(remote_parser_t *parser, char key)
 +{
 +    if (parser->in_login) {
 +        return remote_parse_login(parser, key);
++    }
++    if (parser->in_notify) {
++        return remote_parse_notify(parser, key);
 +    }
 +    if (parser->number_for != 0) {
 +        if (key >= '0' && key <= '9') {
@@ -94918,6 +94991,11 @@ index 0000000..3078e17
 +    }
 +    if (key == 'h') {
 +        return REMOTE_DESKTOP;
++    }
++    if (key == 'n') {
++        parser->in_notify = true;
++        parser->notify_length = 0;
++        return REMOTE_NONE;
 +    }
 +    if (key == 's') {
 +        parser->in_login = true;
@@ -95049,10 +95127,10 @@ index 17661c7..fea87bc 100644
      }
 diff --git a/examples/factory/main/usb_remote.cpp b/examples/factory/main/usb_remote.cpp
 new file mode 100644
-index 0000000..3ed806a
+index 0000000..87dadbc
 --- /dev/null
 +++ b/examples/factory/main/usb_remote.cpp
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,202 @@
 +#include "usb_remote.hpp"
 +
 +#include <atomic>
@@ -95060,8 +95138,10 @@ index 0000000..3ed806a
 +
 +#include "PageFade.hpp"
 +#include "WatchPage.hpp"
++#include "app_filter.hpp"
 +#include "driver/usb_serial_jtag.h"
 +#include "esp_check.h"
++#include "esp_heap_caps.h"
 +#include "esp_log.h"
 +#include "esp_lv_adapter.h"
 +#include "freertos/FreeRTOS.h"
@@ -95179,6 +95259,25 @@ index 0000000..3ed806a
 +    ESP_LOGI(TAG, "login %s", result == ESP_OK ? "saved" : "failed");
 +}
 +
++void list_notify_apps()
++{
++    // 約 6 KB，放外部記憶體
++    auto *list = static_cast<notify_apps_t *>(
++        heap_caps_malloc(sizeof(notify_apps_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++    if (list == nullptr) {
++        ESP_LOGW(TAG, "No memory for notify list");
++        return;
++    }
++    phone_notify::app_filter::copy_list(list);
++    ESP_LOGI(TAG, "notify begin");
++    for (int i = 0; i < list->count; ++i) {
++        const notify_app_t &app = list->apps[i];
++        ESP_LOGI(TAG, "notify %d %s %s", app.muted ? 0 : 1, app.id, app.name);
++    }
++    ESP_LOGI(TAG, "notify end");
++    heap_caps_free(list);
++}
++
 +void receive_task(void *)
 +{
 +    static remote_parser_t parser = {};   // 裡面有 1 KB 的緩衝，不放堆疊
@@ -95201,6 +95300,11 @@ index 0000000..3ed806a
 +            list_apps();
 +        } else if (event == REMOTE_OPEN_APP) {
 +            open_app(parser.value);
++        } else if (event == REMOTE_LIST_NOTIFY) {
++            list_notify_apps();
++        } else if (event == REMOTE_SET_NOTIFY) {
++            const bool found = phone_notify::app_filter::set_muted(parser.notify + 1, parser.notify[0] == '0');
++            ESP_LOGI(TAG, "notify set %s", found ? "ok" : "failed");
 +        } else if (event != REMOTE_NONE) {
 +            handle_brightness(event == REMOTE_SET_BRIGHTNESS, parser.value);
 +        }

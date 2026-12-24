@@ -197,7 +197,7 @@ python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/c
 | iPhone 通知 | 藍牙在 `components\PhoneNotify\phone_notify.cpp`（裝置名稱是 `phone_notify.hpp` 的 `BOARD_NAME`），排進畫面在 `notify_popup.cpp`；封包解讀在模擬器的 `ancs.c`，卡片的顏色、行數、幾秒關掉在 `notify_view.c` |
 | 選哪些 App 的通知要跳 | 畫面在 `components\Settings\ui\NotifyPage.cpp`，存檔在 `components\PhoneNotify\app_filter.cpp`，清單規則在模擬器的 `notify_apps.c` |
 | 開機的預設亮度 | `components\esp32_s3_touch_amoled_2_16\src\bsp_compat.c` 的 `bsp_display_backlight_on` |
-| 從 USB 收遙控指令（滑動、亮度、開 App、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
+| 從 USB 收遙控指令（滑動、亮度、開 App、通知過濾、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
 
 **改了中文字，要重產字型**，不然新的字畫不出來：

@@ -25,6 +25,14 @@ class BoardApp
     public string Name;
 }
 
+class NotifyApp
+{
+    public string Id;
+    public string Name;
+    public bool Show;
+    public override string ToString() { return Name == "" ? Id : Name; }   // 清單上顯示的字
+}
+
 // 指令格式在板子端的 main\remote_command.h，回應是 usb_remote 印的日誌
 static class Board
 {
@@ -80,6 +88,22 @@ static class Board
         var reply = app == Desktop ? "desktop (ok|failed)" : "open " + app.Id + " (ok|failed)";
         if (Request(command, reply, OpenTimeoutMs) != "ok")
             throw new InvalidOperationException("板子打不開「" + app.Name + "」");
+    }
+
+    // 傳過手機通知的 App，由板子記著
+    public static List<NotifyApp> GetNotifyApps()
+    {
+        var list = Request("n\n", "notify begin(.*?)usb_remote: notify end");
+        var apps = new List<NotifyApp>();
+        foreach (Match match in Regex.Matches(list, @"usb_remote: notify ([01]) (\S+) ([^\r\n\x1b]*)"))
+            apps.Add(new NotifyApp { Show = match.Groups[1].Value == "1", Id = match.Groups[2].Value, Name = match.Groups[3].Value });
+        return apps;
+    }
+
+    public static void SetNotifyApp(NotifyApp app, bool show)
+    {
+        if (Request("n" + (show ? "1" : "0") + app.Id + "\n", "notify set (ok|failed)") != "ok")
+            throw new InvalidOperationException("板子的清單裡沒有「" + app + "」了，請重開這個視窗");
     }
 
     static string Request(string command, string reply, int timeoutMs = ReplyTimeoutMs)
@@ -204,12 +228,131 @@ static class Night
     }
 }
 
+// 勾選哪些 App 的手機通知要跳到板子上，一勾就送出
+class NotifyForm : Form
+{
+    readonly CheckedListBox list = new CheckedListBox();
+    readonly Label status = new Label();
+    bool busy;      // 正在送一個勾選，一次只送一個
+    bool loading;   // 正在讀板子的清單，這時仍可以勾
+    int changes;    // 勾過幾次
+    bool filling;   // 正在把板子的狀態填進勾選框，不要再送回去
+
+    public NotifyForm()
+    {
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Text = "通知過濾";
+        ClientSize = new Size(340, 420);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = RemoteForm.Back;
+        Font = new Font("Microsoft JhengHei UI", 9F);
+
+        var hint = new Label();
+        hint.SetBounds(16, 10, 308, 40);
+        hint.ForeColor = RemoteForm.Dim;
+        hint.Text = "打勾的才會跳到板子上。\n手機上傳過通知的 App 才會列出來。";
+        Controls.Add(hint);
+
+        list.SetBounds(16, 58, 308, 312);
+        list.Font = new Font("Microsoft JhengHei UI", 13F);
+        list.BackColor = RemoteForm.Face;
+        list.ForeColor = Color.White;
+        list.BorderStyle = BorderStyle.None;
+        list.CheckOnClick = true;
+        list.IntegralHeight = false;
+        list.AccessibleName = "要跳通知的 App";
+        list.ItemCheck += OnItemCheck;
+        Controls.Add(list);
+
+        status.SetBounds(16, 376, 308, 36);
+        status.ForeColor = RemoteForm.Dim;
+        status.TextAlign = ContentAlignment.MiddleLeft;
+        Controls.Add(status);
+        ResumeLayout(false);
+    }
+
+    // 打開或切回來時重讀，在板子上改過、有新的 App 都會跟上
+    protected override async void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (loading) return;
+        loading = true;
+        try
+        {
+            List<NotifyApp> apps;
+            int before;
+            do   // 讀的時候使用者勾了別的，讀到的可能是舊的，重讀
+            {
+                while (busy) await Task.Delay(20);
+                before = changes;
+                apps = await Task.Run(() => Board.GetNotifyApps());
+            } while (changes != before);
+            if (IsDisposed) return;
+            var top = list.TopIndex;
+            filling = true;
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (var app in apps) list.Items.Add(app, app.Show);
+            list.EndUpdate();
+            filling = false;
+            if (top > 0 && top < apps.Count) list.TopIndex = top;
+            status.Text = apps.Count == 0 ? "還沒有 App 傳過通知" : "";
+        }
+        catch (Exception error)
+        {
+            if (!IsDisposed) status.Text = error.Message;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    async void OnItemCheck(object sender, ItemCheckEventArgs e)
+    {
+        if (filling) return;
+        if (busy)
+        {
+            e.NewValue = e.CurrentValue;   // 上一個還沒送完，這次不算
+            return;
+        }
+        busy = true;
+        ++changes;
+        var index = e.Index;
+        var show = e.NewValue == CheckState.Checked;
+        var app = (NotifyApp)list.Items[index];
+        try
+        {
+            await Task.Run(() => Board.SetNotifyApp(app, show));
+            if (!IsDisposed) status.Text = "「" + app + (show ? "」會跳通知" : "」不會跳通知");
+        }
+        catch (Exception error)
+        {
+            if (IsDisposed) return;
+            filling = true;
+            list.SetItemChecked(index, !show);   // 沒送成功，勾選改回來
+            filling = false;
+            status.Text = error.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}
+
 class RemoteForm : Form
 {
-    static readonly Color Back = Color.FromArgb(0x15, 0x18, 0x1E);
-    static readonly Color Face = Color.FromArgb(0x2B, 0x31, 0x3C);
+    public static readonly Color Back = Color.FromArgb(0x15, 0x18, 0x1E);
+    public static readonly Color Face = Color.FromArgb(0x2B, 0x31, 0x3C);
     static readonly Color Lit = Color.FromArgb(0x3D, 0x7E, 0xFF);
-    static readonly Color Dim = Color.FromArgb(0xAE, 0xB6, 0xC2);
+    public static readonly Color Dim = Color.FromArgb(0xAE, 0xB6, 0xC2);
 
     const int AppColumns = 4;
     const int AppWidth = 84;
@@ -235,7 +378,7 @@ class RemoteForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "板子遙控";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        ClientSize = new Size(272 + AppColumns * AppWidth + 16, 420);
+        ClientSize = new Size(272 + AppColumns * AppWidth + 16, 460);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -260,21 +403,17 @@ class RemoteForm : Form
         brightness.ValueChanged += async delegate { await SendBrightnessAsync(); };
         Controls.Add(brightness);
 
-        apps.SetBounds(272, 12, AppColumns * AppWidth + 4, 396);
+        apps.SetBounds(272, 12, AppColumns * AppWidth + 4, 436);
         apps.AutoScroll = true;   // App 多到放不下時可以捲
         Controls.Add(apps);
 
-        login.SetBounds(16, 332, 240, 32);
-        login.Text = "登入 Spotify（歌詞用）";
-        login.ForeColor = Color.White;
-        login.BackColor = Face;
-        login.FlatStyle = FlatStyle.Flat;
-        login.FlatAppearance.BorderSize = 0;
-        login.TabStop = false;
+        var notify = new Button();
+        AddWideButton(notify, "通知過濾", 332);
+        notify.Click += delegate { using (var form = new NotifyForm()) form.ShowDialog(this); };
+        AddWideButton(login, "登入 Spotify（歌詞用）", 372);
         login.Click += async delegate { await LoginAsync(); };
-        Controls.Add(login);
 
-        AddLabel(status, 12, 370, 248, 44, ContentAlignment.MiddleCenter);
+        AddLabel(status, 12, 410, 248, 44, ContentAlignment.MiddleCenter);
         status.Text = "按箭頭或鍵盤方向鍵";
         ResumeLayout(false);
     }
@@ -285,6 +424,18 @@ class RemoteForm : Form
         label.ForeColor = Dim;
         label.TextAlign = align;
         Controls.Add(label);
+    }
+
+    void AddWideButton(Button button, string text, int y)
+    {
+        button.SetBounds(16, y, 240, 32);
+        button.Text = text;
+        button.ForeColor = Color.White;
+        button.BackColor = Face;
+        button.FlatStyle = FlatStyle.Flat;
+        button.FlatAppearance.BorderSize = 0;
+        button.TabStop = false;
+        Controls.Add(button);
     }
 
     void AddButton(Keys key, string arrow, string name, char direction, int x, int y)
