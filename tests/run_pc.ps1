@@ -13,6 +13,7 @@ $json = "$PSScriptRoot\pc\taiwan-calendar"
 $tests = [ordered]@{
     holidays = @("$json-2026.json", "$json-2027.json")
     ancs     = @()
+    notify_apps = @()
 }
 $failed = 0
 foreach ($name in $tests.Keys) {

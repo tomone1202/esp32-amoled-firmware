@@ -195,6 +195,7 @@ python .\tools\remote\gen_icons.py C:/esp/waveshare-s3-amoled/examples/factory/c
 | 歌詞 | `components\Lyrics`：連 Spotify 與找歌詞在 `spotify_service.cpp`，解析在 `song_data.cpp`；畫面在模擬器的 `lyrics_view.c`，歌詞字的大小是 `LYRICS_SCALE` |
 | 月曆 | 抓假日在 `components\PixelGame\holiday_service.cpp`；解析在模擬器的 `holidays.c`，畫面在 `calendar_view.c` |
 | iPhone 通知 | 藍牙在 `components\PhoneNotify\phone_notify.cpp`（裝置名稱是 `phone_notify.hpp` 的 `BOARD_NAME`），排進畫面在 `notify_popup.cpp`；封包解讀在模擬器的 `ancs.c`，卡片的顏色、行數、幾秒關掉在 `notify_view.c` |
+| 選哪些 App 的通知要跳 | 畫面在 `components\Settings\ui\NotifyPage.cpp`，存檔在 `components\PhoneNotify\app_filter.cpp`，清單規則在模擬器的 `notify_apps.c` |
 | 開機的預設亮度 | `components\esp32_s3_touch_amoled_2_16\src\bsp_compat.c` 的 `bsp_display_backlight_on` |
 | 從 USB 收遙控指令（滑動、亮度、開 App、Spotify 登入） | 指令格式與座標計算在 `main\remote_command.h`，接收在 `main\usb_remote.cpp`；電腦端是這個 repo 的 `tools\remote\BoardRemote.cs` |
 | 開機先進哪一頁 | `components\PixelGame\WatchPage.cpp` 的 `installSwipePages` |
